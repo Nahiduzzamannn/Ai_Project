@@ -15,6 +15,7 @@ from dotenv import dotenv_values, find_dotenv
 from openai import BadRequestError, OpenAI
 
 from app.core.config import settings
+from app.services.json_utils import robust_json_loads
 
 VALID_TYPES = {"mcq", "true_false", "short", "broad"}
 
@@ -108,15 +109,14 @@ def _client() -> OpenAI:
 
 def _parse_json(raw: str) -> dict:
     raw = (raw or "").strip()
-    # Strip ```json fences if the model added them
-    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
     try:
-        return json.loads(raw)
+        if raw:
+            return robust_json_loads(raw)
     except json.JSONDecodeError:
         m = re.search(r"\{.*\}", raw, re.DOTALL)
-        if not m:
-            raise ValueError("AI response was not valid JSON")
-        return json.loads(m.group(0))
+        if m:
+            return robust_json_loads(m.group(0))
+    raise ValueError("AI response was not valid JSON")
 
 
 def chat_json(messages: list[dict], temperature: float = 0.5) -> dict | list:
@@ -137,6 +137,40 @@ def chat_json(messages: list[dict], temperature: float = 0.5) -> dict | list:
     return _parse_json(resp.choices[0].message.content)
 
 
+LABEL_SEQUENCES = ("abcdefgh", "ABCDEFGH", "কখগঘঙচছজ")
+_LABEL = re.compile(r"^\s*(?:\(\s*([a-hA-Hকখগঘঙচছজ])\s*\)|([a-hA-Hকখগঘঙচছজ])\s*[).:।])\s*")
+
+
+def strip_option_labels(options: list[str], answer: str | None) -> tuple[list[str], str | None]:
+    """
+    Remove "ক)" / "(a)" labels copied into MCQ options (the paper adds its own) and
+    turn an answer given as a label into that option's text.
+    """
+    options = [o.strip() for o in options]
+    bare = options
+    matches = [_LABEL.match(o) for o in options]
+    # Only a full a, b, c... run is a labelling; a lone "A. Einstein" stays as it is
+    if all(matches):
+        labels = "".join(m[1] or m[2] for m in matches)
+        stripped = [o[m.end():].strip() for o, m in zip(options, matches)]
+        if all(stripped) and any(seq.startswith(labels) for seq in LABEL_SEQUENCES):
+            bare = stripped
+    if not answer or answer in bare:
+        return bare, answer
+    if answer in options:
+        return bare, bare[options.index(answer)]
+    match = _LABEL.match(answer)
+    label = (match[1] or match[2]) if match else answer.strip(" ().:।")
+    rest = answer[match.end():].strip() if match else ""
+    if rest in bare:
+        return bare, rest
+    if not rest and len(label) == 1:
+        for seq in LABEL_SEQUENCES:
+            if 0 <= seq.find(label) < len(bare):
+                return bare, bare[seq.find(label)]
+    return bare, answer
+
+
 def clean_question(q: dict, difficulty: str) -> dict | None:
     qtype = str(q.get("qtype") or q.get("type") or "").lower().replace("-", "_").replace(" ", "_")
     if qtype in ("multiple_choice", "mcqs"):
@@ -147,10 +181,11 @@ def clean_question(q: dict, difficulty: str) -> dict | None:
     if not text:
         return None
     options = q.get("options")
+    answer = str(q.get("answer") or "").strip() or None
     if qtype == "mcq":
         if not isinstance(options, list) or len(options) < 2:
             return None
-        options = [re.sub(r"^\s*[A-Da-d][\).:]\s+", "", str(o)).strip() for o in options]
+        options, answer = strip_option_labels([str(o) for o in options], answer)
     elif qtype == "true_false":
         options = ["True", "False"]
     else:
@@ -164,7 +199,7 @@ def clean_question(q: dict, difficulty: str) -> dict | None:
         "qtype": qtype,
         "text": text,
         "options": options,
-        "answer": str(q.get("answer") or "").strip() or None,
+        "answer": answer,
         "marks": marks,
         "difficulty": str(q.get("difficulty") or difficulty).lower(),
     }

@@ -41,7 +41,8 @@ class VisionExtractionTests(unittest.TestCase):
         self.assertEqual(page["method"], "gemini_vision")
         self.assertEqual(len(page["questions"]), 1)
         self.assertEqual(page["questions"][0]["text"], "সালোকসংশ্লেষণ কী?")
-        self.assertEqual(page["questions"][0]["options"], ["ক) প্রথম", "খ) দ্বিতীয়"])
+        self.assertEqual(page["questions"][0]["options"], ["প্রথম", "দ্বিতীয়"])
+        self.assertEqual(page["questions"][0]["answer"], "প্রথম")
 
     def test_gemini_rotates_to_second_key_on_failure(self):
         image = Image.new("RGB", (100, 100), "white")
@@ -100,6 +101,20 @@ class VisionExtractionTests(unittest.TestCase):
         parsed_fenced = ocr_service.robust_json_loads(raw_fenced)
         self.assertEqual(parsed_fenced["full_text"], "Test")
         self.assertEqual(len(parsed_fenced["questions"]), 1)
+
+    def test_robust_json_loads_keeps_latex_that_is_also_a_valid_json_escape(self):
+        parsed = ocr_service.robust_json_loads(r'{"t": "$\frac{a}{b} \times \theta \beta \rho \neq \nu$"}')
+        self.assertEqual(parsed["t"], r"$\frac{a}{b} \times \theta \beta \rho \neq \nu$")
+        # Real newlines, list labels and already-escaped backslashes are left alone
+        parsed = ocr_service.robust_json_loads(r'{"t": "a\ni. x\ne) y\nThe z $\\frac{1}{2}$ $\sqrt{2}$"}')
+        self.assertEqual(parsed["t"], "a\ni. x\ne) y\nThe z $\\frac{1}{2}$ $\\sqrt{2}$")
+        # A code fence inside a chat reply must not replace the whole JSON
+        parsed = ocr_service.robust_json_loads('{"reply": "see ```x = 1``` here"}')
+        self.assertEqual(parsed["reply"], "see ```x = 1``` here")
+
+    def test_gemini_page_without_questions_yields_no_candidates(self):
+        pages = [{"page": 1, "text": "Cover page", "method": "gemini_vision", "questions": []}]
+        self.assertEqual(ocr_service.split_questions(pages), [])
 
     def test_question_number_is_cleaned_for_tesseract_fallback(self):
         pages = [{"page": 1, "text": "১. প্রশ্ন কী?\nক) প্রথম\nখ) দ্বিতীয়"}]

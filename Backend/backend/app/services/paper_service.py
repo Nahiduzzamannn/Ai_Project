@@ -7,6 +7,7 @@ Each set has the same questions, but the question order inside every section
 Shuffling is seeded so the same seed always produces the same paper.
 """
 
+import base64
 import io
 import os
 import random
@@ -22,6 +23,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
 )
+
+from app.services.math_render import split_math
 
 SECTION_ORDER = ["mcq", "true_false", "short", "broad"]
 SECTION_TITLES = {
@@ -110,6 +113,25 @@ def _fmt_marks(m: float) -> str:
     return str(int(m)) if float(m).is_integer() else f"{m:g}"
 
 
+def _paragraph(style: ParagraphStyle, text: str, before: str = "", after: str = "") -> Paragraph:
+    """Paragraph of escaped `text` with LaTeX drawn inline; `before` / `after` are trusted markup."""
+    out, above, below = [], 0.0, 0.0
+    for part, image in split_math(text, style.fontSize):
+        if image is None:
+            out.append(escape(part).replace("\n", "<br/>"))
+            continue
+        png, width, height, depth = image
+        out.append(f'<img src="data:image/png;base64,{base64.b64encode(png).decode()}" '
+                   f'width="{width:.2f}" height="{height:.2f}" valign="{-depth:.2f}"/>')
+        above = max(above, height - depth - style.fontSize)
+        below = max(below, depth - (style.leading - style.fontSize))
+    if above or below:
+        # autoLeading does not make room above a paragraph's first line or below its last
+        style = ParagraphStyle(style.name, parent=style, spaceBefore=style.spaceBefore + above,
+                               spaceAfter=style.spaceAfter + below)
+    return Paragraph(before + "".join(out) + after, style)
+
+
 def render_pdf(
     sets: list[dict],
     title: str,
@@ -127,7 +149,7 @@ def render_pdf(
     s_section = ParagraphStyle("sec", parent=styles["Heading2"], fontName=font_bold, fontSize=12,
                                spaceBefore=10, spaceAfter=4, wordWrap="LTR", shaping=True)
     s_q = ParagraphStyle("q", parent=styles["Normal"], fontName=font, fontSize=10.5, leading=15,
-                         wordWrap="LTR", shaping=True)
+                         wordWrap="LTR", shaping=True, autoLeading="max")  # tall formulas get room
     s_opt = ParagraphStyle("o", parent=s_q, leftIndent=18, wordWrap="LTR", shaping=True)
     s_small = ParagraphStyle("sm", parent=s_q, fontSize=9.5, leading=13, wordWrap="LTR", shaping=True)
 
@@ -173,16 +195,13 @@ def render_pdf(
                 s_section,
             ))
             for q in items:
-                formatted_text = escape(q["text"]).replace("\n", "<br/>")
-                block = [Paragraph(
-                    f"<b>{number}.</b> {formatted_text} "
-                    f"<font size=9 color='#555555'>[{_fmt_marks(q['marks'])}]</font>",
-                    s_q,
+                block = [_paragraph(
+                    s_q, q["text"], f"<b>{number}.</b> ",
+                    f" <font size=9 color='#555555'>[{_fmt_marks(q['marks'])}]</font>",
                 )]
                 if q["display_options"] and qtype == "mcq":
                     for idx, opt in enumerate(q["display_options"]):
-                        formatted_opt = escape(opt).replace("\n", "<br/>")
-                        block.append(Paragraph(f"({OPTION_LABELS[idx]}) {formatted_opt}", s_opt))
+                        block.append(_paragraph(s_opt, opt, f"({OPTION_LABELS[idx]}) "))
                 elif qtype == "true_false":
                     block.append(Paragraph("(True / False)", s_opt))
                 block.append(Spacer(1, 6))
@@ -203,8 +222,7 @@ def render_pdf(
                         ans = f"({q['answer_label']}) {q['answer']}"
                     else:
                         ans = q.get("answer") or "—"
-                    formatted_ans = escape(ans).replace("\n", "<br/>")
-                    story.append(Paragraph(f"<b>{number}.</b> {formatted_ans}", s_small))
+                    story.append(_paragraph(s_small, ans, f"<b>{number}.</b> "))
                     story.append(Spacer(1, 3))
                     number += 1
 

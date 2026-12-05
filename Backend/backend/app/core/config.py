@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     )
 
     # Local embedding model (fastembed, free, runs on CPU). Must match EMBEDDING_DIM.
-    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+    # After changing it, re-index every document: vectors of two models cannot be compared.
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "intfloat/multilingual-e5-small")
 
     # Elasticsearch (keyword / BM25 search). App falls back to Postgres if it's down.
     ELASTICSEARCH_URL: str = os.getenv("ELASTICSEARCH_URL", "http://localhost:9200")
@@ -45,9 +46,6 @@ class Settings(BaseSettings):
         return [k.strip() for k in self.GEMINI_API_KEY.split(",") if k.strip()]
 
     OCR_UPLOAD_DIR: str = os.getenv("OCR_UPLOAD_DIR", "uploaded_ocr")
-    OCR_LLAMA_URL: str = os.getenv("OCR_LLAMA_URL", "http://127.0.0.1:8081/v1/chat/completions")
-    OCR_LLAMA_MODEL: str = os.getenv("OCR_LLAMA_MODEL", "paddleocr-vl-1.6-bangla")
-    OCR_LLAMA_TIMEOUT: int = int(os.getenv("OCR_LLAMA_TIMEOUT", "300"))
     OCR_WORKER_POLL_SECONDS: float = float(os.getenv("OCR_WORKER_POLL_SECONDS", "2"))
     OCR_STALE_SECONDS: int = int(os.getenv("OCR_STALE_SECONDS", "900"))
     # Delay between consecutive page OCR calls to strictly respect API rate limits
@@ -59,4 +57,4 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-EMBEDDING_DIM = 384  # dimension of BAAI/bge-small-en-v1.5
+EMBEDDING_DIM = 384  # dimension of intfloat/multilingual-e5-small

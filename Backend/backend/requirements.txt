@@ -12,8 +12,8 @@ openai
 fastembed
 elasticsearch>=8.15,<9
 reportlab
+matplotlib
 uharfbuzz
 Pillow
 pytesseract
-google-genai
 python-docx

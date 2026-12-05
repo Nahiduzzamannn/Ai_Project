@@ -1,111 +1,47 @@
-# Run the Scan questions OCR backend locally
+# Set up Scan questions OCR
 
-This affects the **Scan questions** page only. It uses a local Bangla
-PaddleOCR-VL-1.6 fine-tune through llama.cpp, with Tesseract `ben+eng` as a
-page-level fallback. Every PDF page is rendered and OCR'd. The uploaded source
-file remains in `uploaded_ocr/`, and PostgreSQL stores job progress and results.
-No paid OCR API is used.
+This affects the **Scan questions** page only. Each page is rendered to an image
+and sent to the Google Gemini Vision API, which returns the page text and
+structured questions. If no key works, Tesseract `ben+eng` reads the page
+offline. The uploaded file stays in `uploaded_ocr/`; PostgreSQL stores job
+progress and results.
 
-## One-time setup on Windows
+**Privacy:** with a Gemini key set, page images leave your computer and go to
+Google. Do not upload anything you may not share with that service.
 
-1. Make sure PostgreSQL is running and `Backend/backend/.env` has the working
-   `DATABASE_URL`. Install Tesseract for fallback. On this development machine,
-   Tesseract 5.5.3 was installed with `winget install --id
-   tesseract-ocr.tesseract --exact` and the `ben` and `eng` files from the
-   official `tessdata_fast` repository were placed in the ignored
-   `.runtime/tessdata/` directory. The backend detects that directory and
-   sets `TESSDATA_PREFIX` automatically.
-   If you are using the existing local PostgreSQL container, start it with
-   `docker start ai-project-db` before running the backend.
-2. Install Docker Desktop. The development launcher uses the official
-   llama.cpp CPU server image; the image is pulled automatically on first run.
-3. From the repository root, download the two model files into the ignored
-   `.runtime` directory. The exact model revision used for development is
-   `1429249a4aff1455812af052e58701cf2462684c`:
+## Setup
 
-   ```powershell
-   Backend\.venv\Scripts\hf.exe download hasanmdsadadul/PaddleOCR-VL-1.6-Bangla gguf/PaddleOCR-VL-1.6-Bangla.gguf gguf/mmproj-spotting.gguf --revision 1429249a4aff1455812af052e58701cf2462684c --local-dir .runtime/models/paddleocr-vl-1.6-bangla
-   ```
+1. Get a free key at https://aistudio.google.com/apikey and add it to
+   `Backend/backend/.env` as `GEMINI_API_KEY=...`. Several keys can be listed,
+   separated by commas; the next one is tried when one fails.
+2. Install Tesseract with the Bengali and English data (the fallback).
+   - Ubuntu: `sudo apt install tesseract-ocr tesseract-ocr-ben tesseract-ocr-eng`
+   - Windows: `winget install --id tesseract-ocr.tesseract --exact`, then put
+     `ben` and `eng` data in its `tessdata` directory or in `.runtime/tessdata/`
+     at the repository root.
+3. From `Backend/backend`, run `python -m alembic upgrade head`, then
+   `python run_scan_dev.py` (with the project's virtual environment). It starts
+   the OCR worker and FastAPI on port 8000.
 
-   These files occupy about 1.8 GB on disk. They are deliberately excluded
-   from Git. The development launcher pins the llama.cpp CPU image by digest.
-4. Apply the migration:
+Restart the launcher after changing `GEMINI_API_KEY`.
 
-   ```powershell
-   cd Backend\backend
-   ..\.venv\Scripts\python.exe -m alembic upgrade head
-   ```
+**If a scan stays `queued`:** the worker is not running. Starting only `uvicorn`
+runs the API without it. It can also be run alone with
+`python -m app.workers.ocr_worker`.
 
-## Run with the frontend in two terminals
+Jobs run one at a time. A browser refresh does not cancel them, and a job whose
+worker died is picked up again after `OCR_STALE_SECONDS`, keeping finished pages.
 
-Backend terminal, from `Backend/backend`:
-
-```powershell
-..\.venv\Scripts\python.exe run_scan_dev.py
-```
-
-The launcher starts llama.cpp in a local Docker container, waits for its model
-to load, starts one PostgreSQL-backed OCR worker, and runs FastAPI on port 8000.
-It stops the worker and its Docker container when the backend command exits.
-The llama.cpp port is published only on `127.0.0.1:8081`.
-
-**If a scan remains `queued`:** check that you started the backend with
-`run_scan_dev.py`. Starting only `python -m uvicorn app.main:app --port 8000
---reload` runs the API but **does not start the OCR worker or llama.cpp**.
-Stop that API process and start the launcher above. Existing queued imports
-will be picked up automatically. `processing` means the worker has claimed the
-job; a CPU-based PDF page may then take several minutes.
-
-Frontend terminal, from `Frontend`:
-
-```powershell
-npm.cmd run dev
-```
-
-Open `http://localhost:5173`. The Scan questions page checks an active job
-every two seconds. Jobs are processed one at a time and their status is saved
-in PostgreSQL. A browser refresh does not cancel a job. If the worker process
-is interrupted, its claim becomes eligible for recovery after the stale-job
-interval; already checkpointed pages are retained.
-
-For a manual smoke check while llama.cpp is running:
-
-```powershell
-..\.venv\Scripts\python.exe smoke_scan_ocr.py
-```
-
-The development test on a 1000 x 520 synthetic Bangla/English MCQ image took
-about 70 seconds on this machine and returned six text lines with boxes. This
-is one observation, not a throughput guarantee. Full PDF pages and 30-page
-uploads can take much longer on CPU.
-
-## Optional configuration
-
-Defaults are in `.env.example`:
+## Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OCR_UPLOAD_DIR` | `uploaded_ocr` | Source-file directory shared by API and worker |
-| `OCR_LLAMA_URL` | `http://127.0.0.1:8081/v1/chat/completions` | Local inference endpoint |
-| `OCR_LLAMA_MODEL` | `paddleocr-vl-1.6-bangla` | llama.cpp model alias |
-| `OCR_LLAMA_TIMEOUT` | `300` | Seconds before a page falls back to Tesseract |
+| `GEMINI_API_KEY` | empty | One key, or several separated by commas |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Vision model |
+| `OCR_PAGE_DELAY_SECONDS` | `10` | Pause between pages, to stay under rate limits |
+| `OCR_UPLOAD_DIR` | `uploaded_ocr` | Source files shared by API and worker |
 | `OCR_WORKER_POLL_SECONDS` | `2` | Delay between checks for queued jobs |
-| `OCR_STALE_SECONDS` | `900` | Delay before a dead worker's job can be reclaimed |
+| `OCR_STALE_SECONDS` | `900` | Delay before a dead worker's job is reclaimed |
 
-Keep `OCR_STALE_SECONDS` greater than the longest single page's Paddle timeout
-plus Tesseract fallback time. The worker can also be run alone with
-`..\.venv\Scripts\python.exe -m app.workers.ocr_worker`.
-
-## Later deployment
-
-The local launcher is for development; Render does not run Docker inside a
-Docker service. A Render CPU deployment needs a container image containing the
-backend, llama.cpp binary, Tesseract, and a worker process, or services with a
-shared source-file store. While uploads stay on the local filesystem, the API
-and worker must share the same mounted persistent directory. Render's 512 MB
-free tier cannot run this BF16 model. Benchmark the chosen CPU and memory plan
-before deployment. The application also needs authentication before public
-internet access, as the root README notes.
-
-The fine-tuned model's weights are labeled CC BY-SA 4.0. Review that license
-for a client deployment: https://huggingface.co/hasanmdsadadul/PaddleOCR-VL-1.6-Bangla
+To check Gemini on a sample image, put it at `.runtime/bangla_sample_page1.png`
+and run `python smoke_gemini_vision.py` from `Backend/backend`.

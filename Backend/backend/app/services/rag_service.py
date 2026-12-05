@@ -5,6 +5,7 @@ write exam questions grounded in those chunks.
 """
 
 import json
+import re
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.services import llm_service, search_service
 from app.services.embedding_service import generate_embedding
+from app.services.math_render import MATH
 
 RRF_K = 60
 MAX_HISTORY = 8          # previous messages sent to the AI
@@ -25,7 +27,8 @@ You chat with a teacher about their textbook and write exam questions for them.
 
 Rules:
 - Base every answer and question ONLY on the numbered context passages given with the
-  latest message. Cite passages like [1] or [2] in your reply.
+  latest message. Cite passages like [1] or [2] in your reply, but never inside a
+  question, option or answer: those are printed on the exam paper.
 - If the context does not contain the answer, say so honestly.
 - Reply in the same language the teacher writes in (e.g. Bangla or English).
 - When the teacher asks for questions (or asks to change, add or make harder/easier
@@ -40,6 +43,22 @@ Rules:
 Always reply with JSON only, in exactly this shape:
 {"reply": "<your message to the teacher, markdown allowed>",
  "questions": [{"qtype": "mcq", "text": "...", "options": ["...","...","...","..."], "answer": "...", "marks": 1, "difficulty": "medium"}]}"""
+
+
+# "[1]", "[1][2]" or "【1†...】", but not an index such as a[1]
+_CITATION = re.compile(r"[ \t]*(?:(?<![A-Za-z0-9_)\]])((?:\[\d{1,2}\])+)|【\d{1,2}[^】]*】)")
+
+
+def _strip_citations(text: str, passages: int) -> str:
+    """Remove passage numbers the AI cited anyway. Formulas are left alone."""
+    def drop(m: re.Match) -> str:
+        cited = re.findall(r"\d+", m[1] or "")
+        return "" if all(1 <= int(n) <= passages for n in cited) else m[0]
+
+    parts = MATH.split(text)
+    parts[::2] = [_CITATION.sub(drop, part) for part in parts[::2]]
+    # An option that is nothing but "[1]" is content, not a citation
+    return "".join(parts).strip() or text
 
 
 def _rrf(rankings: list[list[int]]) -> list[int]:
@@ -172,6 +191,11 @@ def chat(
     ]
     topic = chapter.title if chapter else (doc_titles.get(document_id) if document_id else None)
     for q in questions:
+        q["text"] = _strip_citations(q["text"], len(sources))
+        if q["answer"]:
+            q["answer"] = _strip_citations(q["answer"], len(sources))
+        if q["options"]:
+            q["options"] = [_strip_citations(o, len(sources)) for o in q["options"]]
         q.update(
             topic=topic,
             document_id=chapter.document_id if chapter else document_id,

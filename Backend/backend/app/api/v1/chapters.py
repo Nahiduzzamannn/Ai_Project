@@ -24,7 +24,7 @@ from app.schemas.chapter import (
 )
 from app.services import llm_service, search_service
 from app.services.document_service import chapter_embed_text
-from app.services.embedding_service import generate_embedding
+from app.services.embedding_service import generate_embedding, generate_embeddings
 from app.services.pdf_parser import extract_pdf_text_by_page, text_for_pages
 from app.api.v1.documents import get_document_or_404
 
@@ -62,7 +62,7 @@ def create_chapter(document_id: int, body: ChapterCreate, db: Session = Depends(
         end_page=body.end_page,
         source="manual",
         content=content,
-        embedding=generate_embedding(chapter_embed_text(body.title, content)),
+        embedding=generate_embeddings([chapter_embed_text(body.title, content)])[0],
     )
     db.add(ch)
     db.flush()

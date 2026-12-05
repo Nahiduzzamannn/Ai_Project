@@ -25,7 +25,7 @@ A full-stack app for teachers: upload a textbook PDF, find a chapter, let a free
    - add an answer key for each set;
    - give a seed so the same paper can be rebuilt.
 
-6. **Scan printed questions.** In **Scan questions**, upload a PNG/JPG/WebP/TIFF image or PDF (up to 20 MB, 30 pages) and enter the subject. The upload becomes a background job with page progress. Every PDF page is rendered for OCR. The local Bangla PaddleOCR-VL-1.6 fine-tune runs once per page through llama.cpp; Tesseract `ben+eng` handles failed pages. The app stores the original file and full extracted text, proposes question blocks, and lets the teacher correct them before saving to the question bank. Use **Copy** on a bank question or select questions and **Download Word draft** to edit them in Microsoft Word. Wrap corrected formulas in `$...$` or `$$...$$` for KaTeX rendering in the browser.
+6. **Scan printed questions.** In **Scan questions**, upload a PNG/JPG/WebP/TIFF image or PDF (up to 20 MB, 30 pages) and enter the subject. The upload becomes a background job with page progress. Every PDF page is rendered and sent to **Google Gemini Vision**, which returns the page text and structured questions; Tesseract `ben+eng` reads a page when no Gemini key works (text only, split into questions by pattern). The app stores the original file and extracted text and lets the teacher correct the questions before saving them to the question bank. Use **Copy** on a bank question or select questions and **Download Word draft** to edit them in Microsoft Word. Wrap formulas in `$...$` or `$$...$$`: they are rendered in the browser, the question paper PDF and the Word draft.
 
 ## Tech Stack
 
@@ -35,11 +35,11 @@ A full-stack app for teachers: upload a textbook PDF, find a chapter, let a free
 | API | FastAPI, SQLAlchemy, Alembic |
 | Database + vector DB | PostgreSQL + **pgvector** |
 | Keyword search | **Elasticsearch 8** (optional; falls back to Postgres search if it's not running) |
-| Embeddings | **fastembed** `BAAI/bge-small-en-v1.5`. It runs locally on CPU, is free, and needs no API key |
+| Embeddings | **fastembed** `intfloat/multilingual-e5-small` (Bangla and English). It runs locally on CPU, is free, and needs no API key |
 | AI agent | **Groq** free API (`openai/gpt-oss-120b`), called through the OpenAI SDK. Any OpenAI-compatible API works, e.g. Google Gemini's free tier |
 | PDF | PyMuPDF (reading), ReportLab (question papers) |
-| Scan OCR | Bangla PaddleOCR-VL-1.6 via local llama.cpp; Tesseract `ben+eng` fallback; PyMuPDF and Pillow |
-| Math display / Word | KaTeX in browser, python-docx export |
+| Scan OCR | Google Gemini Vision API; Tesseract `ben+eng` fallback; PyMuPDF and Pillow |
+| Math display / export | KaTeX in browser; matplotlib mathtext images in PDF and Word (python-docx) |
 
 ## Setup
 
@@ -93,8 +93,8 @@ If you start Elasticsearch after data already exists, copy that data in with `PO
 
 Install [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) and the official [Bengali (`ben`) and English (`eng`) data](https://tesseract-ocr.github.io/tessdoc/Data-Files) first. On Windows the app also checks `C:\Program Files\Tesseract-OCR\tesseract.exe`. Put language files in Tesseract's `tessdata` directory, or in a local `.runtime/tessdata` directory at the repository root. OCR works offline once installed.
 
-For Scan questions, download the local model and install Docker as described in
-[Backend/backend/SCAN_OCR_SETUP.md](Backend/backend/SCAN_OCR_SETUP.md). Then run:
+For Scan questions, add a free Gemini key (`GEMINI_API_KEY`) to `.env`; see
+[Backend/backend/SCAN_OCR_SETUP.md](Backend/backend/SCAN_OCR_SETUP.md). Then run (Windows):
 
 ```powershell
 cd Backend
@@ -105,9 +105,11 @@ cd backend
 ..\.venv\Scripts\python.exe run_scan_dev.py
 ```
 
-The first textbook upload downloads the embedding model (~70 MB), once. The
-Scan development launcher starts llama.cpp, the OCR worker, and FastAPI in one
-backend terminal.
+On Linux or macOS use `../.venv/bin/python` in place of `..\.venv\Scripts\python.exe`.
+
+The first textbook upload downloads the embedding model (about 470 MB), once. The
+development launcher starts the OCR worker and FastAPI in one backend terminal.
+If you uploaded PDFs with an earlier embedding model, press **Re-index** on each.
 
 API docs: http://localhost:8000/docs
 
@@ -162,7 +164,8 @@ Define osmosis.,short,,Movement of water across a membrane...,2,medium,Cell Biol
 
 ## Notes
 
-- OCR output needs teacher review, especially handwritten text and math expressions. The one-pass Bangla model and Tesseract do not guarantee equation transcription; enter LaTeX while correcting a question. Scan questions OCR runs on every PDF page, regardless of embedded text.
+- OCR output needs teacher review, especially handwritten text and math expressions. Neither Gemini nor Tesseract guarantees equation transcription; fix the LaTeX while correcting a question. Scan questions OCR runs on every PDF page, regardless of embedded text, and **page images are sent to Google** when a Gemini key is set.
+- The PDF and Word exports do not render `\ce{}` chemistry, `\begin{...}` environments or Bangla inside a formula; those stay as typed. Formulas in the Word draft are pictures.
 - Free AI tiers have rate limits. `LLM_CONTEXT_CHARS` (default 12000) caps how much chapter text is sent per request.
 
 ## Security

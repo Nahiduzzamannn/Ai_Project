@@ -538,7 +538,7 @@ export default function OcrTab({ onSaved }) {
                     <Button variant="secondary" onClick={addCandidate}>+ প্রশ্ন যোগ করুন</Button>
                   </div>
 
-                  {candidates.map((q) => {
+                  {candidates.map((q, index) => {
                     const hasError = !!cardErrors[q.key];
                     return (
                       <div
@@ -558,7 +558,7 @@ export default function OcrTab({ onSaved }) {
                               checked={q.selected}
                               onChange={(e) => update(q.key, "selected", e.target.checked)}
                             />
-                            পৃষ্ঠা {q.page} · প্রশ্ন {q.key + 1}
+                            পৃষ্ঠা {q.page} · প্রশ্ন {index + 1}
                           </label>
                           <div className="flex items-center gap-2">
                             <select

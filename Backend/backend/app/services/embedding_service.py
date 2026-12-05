@@ -1,37 +1,50 @@
 """
 Embedding Service using a local fastembed model (free, runs on CPU, no API key).
 
-The default model BAAI/bge-small-en-v1.5 produces 384-dimensional vectors.
-The model is downloaded once (~70MB) on first use and loaded lazily so the app
-starts fast.
+The default model intfloat/multilingual-e5-small handles Bangla and English and
+produces 384-dimensional vectors. It is downloaded once (~470MB) on first use and
+loaded lazily so the app starts fast.
 """
 
 from functools import lru_cache
 
 from app.core.config import settings
 
+E5_SMALL = "intfloat/multilingual-e5-small"
+BATCH_SIZE = 16  # larger batches of long chunks need much more RAM
+
 
 @lru_cache(maxsize=1)
 def _model():
     from fastembed import TextEmbedding
+    from fastembed.common.model_description import ModelSource, PoolingType
+
+    # fastembed does not list this model itself
+    if all(m["model"] != E5_SMALL for m in TextEmbedding.list_supported_models()):
+        TextEmbedding.add_custom_model(
+            model=E5_SMALL, pooling=PoolingType.MEAN, normalization=True,
+            sources=ModelSource(hf=E5_SMALL), dim=384, model_file="onnx/model.onnx",
+        )
     return TextEmbedding(settings.EMBEDDING_MODEL)
 
 
+def _embed(texts: list[str], role: str) -> list[list[float]]:
+    # E5 models are trained to see which side of the search a text is on
+    prefix = f"{role}: " if "-e5-" in settings.EMBEDDING_MODEL else ""
+    cleaned = [prefix + ((t or "").strip() or " ") for t in texts]
+    return [vec.tolist() for vec in _model().embed(cleaned, batch_size=BATCH_SIZE)]
+
+
 def generate_embeddings(texts: list[str]) -> list[list[float]]:
-    """Embed many texts in one batch (much faster than one-by-one)."""
-    if not texts:
-        return []
-    cleaned = [(t or "").strip() or " " for t in texts]
-    return [vec.tolist() for vec in _model().embed(cleaned, batch_size=64)]
+    """Embed stored texts (chunks, chapters) in one batch."""
+    return _embed(texts, "passage") if texts else []
 
 
-def generate_embedding(text: str) -> list[float]:
+def generate_embedding(query: str) -> list[float]:
     """
-    Generate an embedding vector for a single text.
+    Embed a search query.
 
-    Returns empty list if text is empty.
+    Returns empty list if the query is empty.
     """
-    text = (text or "").strip()
-    if not text:
-        return []
-    return generate_embeddings([text])[0]
+    query = (query or "").strip()
+    return _embed([query], "query")[0] if query else []

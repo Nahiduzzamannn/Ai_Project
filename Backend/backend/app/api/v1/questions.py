@@ -30,6 +30,7 @@ from app.schemas.question import (
     PaperRequest, QuestionCreate, QuestionList, QuestionOut, QuestionUpdate,
 )
 from app.services import paper_service, search_service
+from app.services.math_render import add_word_text
 
 router = APIRouter()
 
@@ -239,10 +240,10 @@ def export_word(body: WordRequest, db: Session = Depends(get_db)):
     style.font.size = Pt(12)
     for index, qid in enumerate(body.question_ids, 1):
         q = found[qid]
-        doc.add_paragraph(f"{index}. {q.text}")
+        add_word_text(doc.add_paragraph(), f"{index}. {q.text}")
         if q.qtype == "mcq" and q.options:
             for label, option in zip("abcdefgh", q.options):
-                doc.add_paragraph(f"{label}) {option}", style="Normal")
+                add_word_text(doc.add_paragraph(style="Normal"), f"{label}) {option}")
     output = io.BytesIO()
     doc.save(output)
     return Response(
