@@ -1,7 +1,30 @@
 import { useEffect, useState, useRef } from "react";
 import { api } from "../api";
-import { Alert, Button, Card, Field, RichText, Toast } from "./ui";
-import { inputClass } from "./constants";
+import { Alert, Button, Card, Field, QuestionView, RichText, Toast } from "./ui";
+import { CQ_PRESETS, inputClass } from "./constants";
+import { FIGURE_MISSING, cleanParts, imageNames, placeFigure, presetParts, replaceImage, totalMarks } from "./content";
+import { CQParts, CropDialog, TextTools } from "./editors";
+
+const SCAN_MODES = [
+  ["general", "সাধারণ (MCQ / Short / Broad)"],
+  ["cq", "সৃজনশীল (CQ)"],
+];
+
+const allText = (q) => [q.text, q.optionsText, ...(q.parts || []).flatMap((p) => [p.text, p.answer])].join("\n");
+
+// Things the teacher should look at before saving
+function warnings(q) {
+  const text = allText(q);
+  return [
+    // Devanagari letters; the danda marks (U+0964, U+0965) are also used in Bangla
+    /[\u0900-\u0963\u0966-\u097F]/.test(text) && "হিন্দি অক্ষর ঢুকে গেছে, বানান মিলিয়ে নিন।",
+    /\\begin\{/.test(text) && "Matrix বা cases ফর্মুলা PDF/Word-এ ছাপা হবে না; পাতা থেকে ছবি হিসেবে কেটে দিন।",
+    text.includes(FIGURE_MISSING) && "একটি চিত্র কাটা যায়নি; \"পাতা থেকে ছবি কাটুন\" দিয়ে যোগ করুন।",
+    q.qtype === "cq" && totalMarks(q.parts) !== 10 && `মোট নম্বর ${totalMarks(q.parts)}, সাধারণত ১০ হয়; ৪-কে 8 পড়ল কিনা মিলিয়ে নিন।`,
+    q.marks_fixed && "৪ নম্বর 8 হিসেবে পড়া হয়েছিল; 4 করে দেওয়া হয়েছে, পাতার সাথে মিলিয়ে নিন।",
+    q.marks_guessed && "কিছু নম্বর পাতায় পাওয়া যায়নি, সাধারণ নিয়মে বসানো হয়েছে; মিলিয়ে নিন।",
+  ].filter(Boolean);
+}
 
 function SubjectCombobox({ value, onChange, topics = [] }) {
   const [open, setOpen] = useState(false);
@@ -82,6 +105,8 @@ function SubjectCombobox({ value, onChange, topics = [] }) {
 export default function OcrTab({ onSaved }) {
   const [file, setFile] = useState(null);
   const [subject, setSubject] = useState("বাংলা");
+  const [mode, setMode] = useState("general");
+  const [cropping, setCropping] = useState(null); // { page, change } while cutting a picture
   const [availableTopics, setAvailableTopics] = useState([]);
   const [imports, setImports] = useState([]);
   const [current, setCurrent] = useState(null);
@@ -178,6 +203,7 @@ export default function OcrTab({ onSaved }) {
       selected: true,
       optionsText: (q.options || []).join("\n"),
       answer: q.answer || null,
+      parts: q.qtype === "cq" ? q.parts.map((p) => ({ ...p, marks: p.marks ?? "", answer: p.answer || "" })) : undefined,
     })));
     setImports((prev) =>
       prev.map((item) =>
@@ -215,7 +241,7 @@ export default function OcrTab({ onSaved }) {
     e.preventDefault();
     setBusy(true); setError(""); setMessage(""); setCardErrors({});
     try {
-      const row = await api.createOcrImport(file, subject.trim());
+      const row = await api.createOcrImport(file, subject.trim(), mode);
       showImport(row);
       setMessage("ফাইল গ্রহণ করা হয়েছে। OCR শুরু হওয়ার অপেক্ষায় আছে...");
       const updatedList = await api.listOcrImports();
@@ -271,6 +297,7 @@ export default function OcrTab({ onSaved }) {
       items.map((q) => {
         if (q.key !== key) return q;
         const updated = { ...q, [field]: value };
+        if (field === "qtype" && value === "cq" && !q.parts?.length) updated.parts = presetParts(CQ_PRESETS[0]);
         // Clear error if now valid
         if (cardErrors[key]) {
           if (field === "qtype" && value !== "mcq") {
@@ -287,6 +314,41 @@ export default function OcrTab({ onSaved }) {
     );
   }
 
+  // `change` gets the latest card, so a slow upload does not undo typing
+  function editCandidate(key, change) {
+    setCandidates((items) => items.map((q) => (q.key === key ? { ...q, ...change(q) } : q)));
+    setCardErrors((prev) => { const n = { ...prev }; delete n[key]; return n; });
+  }
+
+  const cutFor = (q) => (change) => setCropping({ page: q.page, change });
+
+  function recut(q, name) {
+    setCropping({
+      page: q.page,
+      done: (token) => setCandidates((items) => {
+        // the answer may be the very option that holds the picture, so swap both
+        return items.map((card) => replaceImage(card, name, token));
+      }),
+    });
+  }
+
+  // A question split by a page break that the scan did not join by itself
+  function joinWithPrevious(index) {
+    setCandidates((items) => {
+      const previous = items[index - 1];
+      const next = items[index];
+      const joined = {
+        ...previous,
+        text: [previous.text, next.text].filter((t) => t.trim()).join("\n"),
+        parts: [...previous.parts, ...next.parts],
+        marks_guessed: previous.marks_guessed || next.marks_guessed,
+        marks_fixed: previous.marks_fixed || next.marks_fixed,
+      };
+      return [...items.slice(0, index - 1), joined, ...items.slice(index + 1)];
+    });
+    setCardErrors({});
+  }
+
   function addCandidate() {
     setCandidates((items) => [
       ...items,
@@ -294,7 +356,8 @@ export default function OcrTab({ onSaved }) {
         key: Date.now(),
         page: current?.total_pages || 1,
         text: "",
-        qtype: "short",
+        qtype: current?.mode === "cq" ? "cq" : "short",
+        parts: current?.mode === "cq" ? presetParts(CQ_PRESETS[0]) : undefined,
         optionsText: "",
         selected: true,
         answer: null,
@@ -308,7 +371,7 @@ export default function OcrTab({ onSaved }) {
   }
 
   async function save() {
-    const selected = candidates.filter((q) => q.selected && q.text.trim());
+    const selected = candidates.filter((q) => q.selected && (q.text.trim() || (q.qtype === "cq" && cleanParts(q.parts).length)));
     if (!selected.length) {
       const msg = "Save করার জন্য অন্তত একটি প্রশ্ন বেছে নিন।";
       setError(msg);
@@ -323,6 +386,20 @@ export default function OcrTab({ onSaved }) {
 
     for (let i = 0; i < selected.length; i++) {
       const q = selected[i];
+      if (q.qtype === "cq") {
+        const parts = cleanParts(q.parts);
+        const problem = !q.text.trim() ? "উদ্দীপক লিখুন (অথবা আগের প্রশ্নের সাথে জোড়া লাগান)।"
+          : parts.length < 2 || parts.length > 6 ? "CQ-তে ২ থেকে ৬টি অংশ থাকতে হবে।"
+          : parts.some((p) => !p.text || !(p.marks > 0)) ? "প্রতিটি অংশে লেখা ও নম্বর দিন।"
+          : "";
+        if (problem) {
+          newErrors[q.key] = problem;
+          if (!firstErrorCandidate) {
+            firstErrorCandidate = q;
+            firstErrorIndex = candidates.findIndex((c) => c.key === q.key);
+          }
+        }
+      }
       if (q.qtype === "mcq") {
         const validOptions = (q.optionsText || "").split("\n").map((o) => o.trim()).filter(Boolean);
         if (validOptions.length < 2) {
@@ -338,7 +415,7 @@ export default function OcrTab({ onSaved }) {
     if (firstErrorCandidate) {
       setCardErrors(newErrors);
       const friendlyNum = firstErrorIndex >= 0 ? firstErrorIndex + 1 : "চিহ্নিত";
-      const errorMsg = `প্রশ্ন ${friendlyNum}-এ সমস্যা: MCQ প্রশ্নের জন্য অন্তত ২টি অপশন দিন অথবা ধরন 'Short' এ রূপান্তর করুন।`;
+      const errorMsg = `প্রশ্ন ${friendlyNum}-এ সমস্যা: ${newErrors[firstErrorCandidate.key]}`;
       setError(errorMsg);
       setToast({ message: errorMsg, kind: "error" });
       const el = document.getElementById(`ocr-candidate-${firstErrorCandidate.key}`);
@@ -353,8 +430,9 @@ export default function OcrTab({ onSaved }) {
       text: q.text.trim(),
       qtype: q.qtype,
       options: q.qtype === "mcq" ? q.optionsText.split("\n").map((o) => o.trim()).filter(Boolean) : null,
-      answer: q.answer ? q.answer.trim() : null,
-      marks: q.marks || (q.qtype === "mcq" ? 1 : 2),
+      answer: q.qtype !== "cq" && q.answer ? q.answer.trim() : null,
+      parts: q.qtype === "cq" ? cleanParts(q.parts) : null,
+      marks: q.qtype === "cq" ? totalMarks(q.parts) : q.marks || (q.qtype === "mcq" ? 1 : 2),
       difficulty: q.difficulty || "medium",
       topic: current?.subject || subject,
     }));
@@ -367,7 +445,7 @@ export default function OcrTab({ onSaved }) {
     } catch (err) {
       // Humanize backend 422 errors like 'questions.8: Value error...'
       const match = err.message.match(/questions\.(\d+):/);
-      if (match) {
+      if (match && selected[Number(match[1])]?.qtype === "mcq") {
         const qIdx = parseInt(match[1], 10);
         const badQ = selected[qIdx];
         const actualNum = candidates.findIndex((c) => c.key === badQ?.key) + 1 || qIdx + 1;
@@ -389,6 +467,19 @@ export default function OcrTab({ onSaved }) {
 
   return (
     <div className="space-y-6">
+      {cropping && current && (
+        <CropDialog
+          importId={current.id}
+          pageCount={current.total_pages}
+          initialPage={cropping.page}
+          onClose={() => setCropping(null)}
+          onDone={(token) => {
+            if (cropping.done) cropping.done(token);
+            else cropping.change((old) => placeFigure(old, token));
+            setCropping(null);
+          }}
+        />
+      )}
       {toast && (
         <Toast
           message={toast.message}
@@ -433,6 +524,16 @@ export default function OcrTab({ onSaved }) {
           <Button type="submit" disabled={!file || !subject.trim()} loading={busy} className="h-[42px]">
             OCR করুন
           </Button>
+          <fieldset className="md:col-span-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <legend className="sr-only">প্রশ্নের ধরন</legend>
+            <span className="text-xs font-medium text-gray-600" aria-hidden="true">প্রশ্নের ধরন:</span>
+            {SCAN_MODES.map(([value, label]) => (
+              <label key={value} className="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="scan-mode" value={value} checked={mode === value} onChange={() => setMode(value)} className="accent-purple-600" />
+                {label}
+              </label>
+            ))}
+          </fieldset>
         </form>
         <p className="text-xs text-gray-500 mt-3">
           পরিষ্কার, সোজা ছবি ভালো ফল দেয়। গণিতের সূত্র OCR-এ ভুল হতে পারে; $...$ দিয়ে LaTeX লিখে browser preview দেখুন।
@@ -490,6 +591,7 @@ export default function OcrTab({ onSaved }) {
                   </span>
                   <span className="text-gray-400">·</span>
                   <span className="text-xs text-gray-500">{row.subject}</span>
+                  {row.mode === "cq" && <span className="text-xs font-semibold text-purple-700">CQ</span>}
                   <span className="text-gray-400">·</span>
                   <span className="text-xs text-gray-600">
                     {row.processed_pages}/{row.total_pages} page
@@ -563,6 +665,12 @@ export default function OcrTab({ onSaved }) {
                     <Button variant="secondary" onClick={addCandidate}>+ প্রশ্ন যোগ করুন</Button>
                   </div>
 
+                  {current.pages.filter((page) => page.unplaced_figures > 0).map((page) => (
+                    <Alert key={page.page} kind="info">
+                      পৃষ্ঠা {page.page}-এ {page.unplaced_figures}টি চিত্র কোনো প্রশ্নে বসানো হয়নি; দরকার হলে প্রশ্নের নিচে পাতা থেকে কেটে যোগ করুন।
+                    </Alert>
+                  ))}
+
                   {candidates.map((q, index) => {
                     const hasError = !!cardErrors[q.key];
                     return (
@@ -595,6 +703,7 @@ export default function OcrTab({ onSaved }) {
                               <option value="broad">Broad</option>
                               <option value="mcq">MCQ</option>
                               <option value="true_false">True/False</option>
+                              <option value="cq">CQ</option>
                             </select>
                             <button
                               type="button"
@@ -607,25 +716,67 @@ export default function OcrTab({ onSaved }) {
                           </div>
                         </div>
 
-                        {hasError && (
-                          <div className="bg-red-50 border border-red-300 text-red-800 text-xs px-3 py-2 rounded-lg flex items-center justify-between gap-2">
-                            <span>⚠️ {cardErrors[q.key]}</span>
-                            <button
-                              type="button"
-                              onClick={() => update(q.key, "qtype", "short")}
-                              className="bg-white border border-red-300 hover:bg-red-50 px-2 py-1 rounded font-semibold text-red-700 text-xs shrink-0"
-                            >
-                              Short প্রশ্নে রূপান্তর করুন
-                            </button>
+                        {imageNames(allText(q)).length > 0 && (
+                          <div className="flex flex-wrap gap-3">
+                            {imageNames(allText(q)).map((name) => (
+                              <figure key={name} className="flex flex-col items-center gap-1 border border-gray-200 rounded-lg p-2">
+                                <img src={api.mediaUrl(name)} alt="Cut figure" className="max-h-24 max-w-40 object-contain" />
+                                <button type="button" className="text-xs text-blue-600 hover:underline" onClick={() => recut(q, name)}>✂ আবার কাটুন</button>
+                              </figure>
+                            ))}
                           </div>
                         )}
 
-                        <textarea
-                          className={inputClass}
-                          rows={3}
-                          value={q.text}
-                          onChange={(e) => update(q.key, "text", e.target.value)}
-                        />
+                        {warnings(q).map((warning) => (
+                          <p key={warning} className="bg-amber-50 border border-amber-300 text-amber-900 text-xs px-3 py-2 rounded-lg">⚠️ {warning}</p>
+                        ))}
+
+                        {hasError && (
+                          <div className="bg-red-50 border border-red-300 text-red-800 text-xs px-3 py-2 rounded-lg flex items-center justify-between gap-2">
+                            <span>⚠️ {cardErrors[q.key]}</span>
+                            {q.qtype === "mcq" && (
+                              <button
+                                type="button"
+                                onClick={() => update(q.key, "qtype", "short")}
+                                className="bg-white border border-red-300 hover:bg-red-50 px-2 py-1 rounded font-semibold text-red-700 text-xs shrink-0"
+                              >
+                                Short প্রশ্নে রূপান্তর করুন
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div>
+                          <Field label={q.qtype === "cq" ? "উদ্দীপক" : "প্রশ্ন"}>
+                            <textarea
+                              className={inputClass}
+                              rows={q.text.includes("\n") ? 6 : 3}
+                              value={q.text}
+                              onChange={(e) => update(q.key, "text", e.target.value)}
+                            />
+                          </Field>
+                          <TextTools
+                            change={(fn) => editCandidate(q.key, (card) => ({ text: fn(card.text) }))}
+                            onError={setError}
+                            onCut={cutFor(q)}
+                          />
+                        </div>
+
+                        {q.qtype === "cq" && (
+                          <>
+                            {index > 0 && candidates[index - 1].qtype === "cq" && (
+                              <button type="button" className="text-sm text-purple-700 hover:underline" onClick={() => joinWithPrevious(index)}>
+                                ↑ আগের CQ-র সাথে জোড়া লাগান
+                              </button>
+                            )}
+                            <CQParts
+                              parts={q.parts}
+                              onChange={(fn) => editCandidate(q.key, (card) => ({ parts: fn(card.parts), marks_guessed: false, marks_fixed: false }))}
+                              onError={setError}
+                              onCut={cutFor(q)}
+                            />
+                          </>
+                        )}
 
                         {q.qtype === "mcq" && (
                           <div className="space-y-2">
@@ -669,6 +820,12 @@ export default function OcrTab({ onSaved }) {
                           </div>
                         )}
 
+                        {q.qtype === "cq" ? (
+                          <div className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-200">
+                            <p className="text-xs text-gray-500 mb-1">Preview · মোট {totalMarks(q.parts)} নম্বর</p>
+                            <QuestionView q={{ qtype: "cq", text: q.text, parts: q.parts }} />
+                          </div>
+                        ) : (
                         <div className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-200 space-y-1.5">
                           <div className="font-medium text-gray-900"><RichText text={q.text} /></div>
                           {q.qtype === "mcq" && q.optionsText && (
@@ -682,6 +839,7 @@ export default function OcrTab({ onSaved }) {
                             </ol>
                           )}
                         </div>
+                        )}
                       </div>
                     );
                   })}

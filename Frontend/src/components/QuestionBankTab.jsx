@@ -1,12 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Alert, Badge, Button, Card, Field, QuestionView } from "./ui";
-import { CQ_LABELS, CQ_PRESETS, QTYPE_LABELS, inputClass } from "./constants";
-import { TABLE_TEMPLATE, appendLine } from "./content";
-
-const newPart = (label, marks = "") => ({ label, text: "", marks, answer: "" });
-const presetParts = (marks) => marks.map((m, i) => newPart(CQ_LABELS[i], m));
-const totalMarks = (parts) => parts.reduce((sum, p) => sum + (Number(p.marks) || 0), 0);
+import { CQ_PRESETS, QTYPE_LABELS, inputClass } from "./constants";
+import { appendLine, cleanParts, presetParts, totalMarks } from "./content";
+import { CQParts, ImageButton, TextTools } from "./editors";
 
 const EMPTY = {
   text: "",
@@ -272,7 +269,6 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
     });
   }
 
-  const addTo = (key) => (piece) => setForm((f) => ({ ...f, [key]: appendLine(f[key], piece) }));
   const isCq = form.qtype === "cq";
   const parts = isCq ? form.parts : null;
   const needsPreview = isCq || /\$|\||media:/.test([form.text, form.answer, ...(form.qtype === "mcq" ? form.options : [])].join(" "));
@@ -285,9 +281,7 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
       text: form.text.trim(),
       qtype: form.qtype,
       options: form.qtype === "mcq" ? form.options.filter((o) => o.trim()) : null,
-      parts: parts && parts
-        .filter((p) => p.text.trim() || p.answer.trim())
-        .map((p) => ({ label: p.label.trim(), text: p.text.trim(), marks: Number(p.marks), answer: p.answer.trim() || null })),
+      parts: parts && cleanParts(parts),
       answer: isCq ? null : form.answer || null,
       marks: isCq ? totalMarks(parts) || 1 : Number(form.marks),
       difficulty: form.difficulty,
@@ -333,10 +327,7 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
           <Field label={isCq ? "Stimulus (উদ্দীপক)" : "Question"}>
             <textarea className={inputClass} rows={form.text.includes("\n") ? 6 : 2} value={form.text} onChange={set("text")} required />
           </Field>
-          <div className="flex gap-4 mt-1">
-            <ImageButton onToken={addTo("text")} onError={setErr} />
-            <button type="button" className="text-sm text-blue-600 hover:underline" onClick={() => addTo("text")(TABLE_TEMPLATE)}>+ Table</button>
-          </div>
+          <TextTools change={(fn) => setForm((f) => ({ ...f, text: fn(f.text) }))} onError={setErr} />
         </div>
 
         {form.qtype === "mcq" && (
@@ -377,11 +368,11 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
             <Field label="Answer (optional, used in the answer key)">
               <textarea className={inputClass} rows={2} value={form.answer} onChange={set("answer")} />
             </Field>
-            <ImageButton onToken={addTo("answer")} onError={setErr} />
+            <ImageButton onToken={(token) => setForm((f) => ({ ...f, answer: appendLine(f.answer, token) }))} onError={setErr} />
           </div>
         )}
 
-        {isCq && <CQParts parts={form.parts} setForm={setForm} onError={setErr} />}
+        {isCq && <CQParts parts={form.parts} onChange={(fn) => setForm((f) => ({ ...f, parts: fn(f.parts) }))} onError={setErr} />}
 
         {needsPreview && (
           <div className="border border-gray-200 rounded-lg p-3">
@@ -416,88 +407,6 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
         <Alert kind="success" onClose={() => setMsg("")}>{msg}</Alert>
       </form>
     </Card>
-  );
-}
-
-function CQParts({ parts, setForm, onError }) {
-  const editParts = (change) => setForm((f) => ({ ...f, parts: change(f.parts) }));
-  const editPart = (i, key, change) =>
-    editParts((list) => list.map((p, n) => (n === i ? { ...p, [key]: change(p[key]) } : p)));
-  const typed = (i, key) => (e) => editPart(i, key, () => e.target.value);
-  const added = (i, key) => (piece) => editPart(i, key, (old) => appendLine(old, piece));
-
-  function applyPreset(marks) {
-    const lost = parts.slice(marks.length).some((p) => p.text.trim() || p.answer.trim());
-    if (lost && !confirm(`Remove the parts after ${CQ_LABELS[marks.length - 1]} and their text?`)) return;
-    editParts((list) => marks.map((m, i) => ({ ...(list[i] || newPart(CQ_LABELS[i])), marks: m })));
-  }
-
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
-        Usual marks:
-        {CQ_PRESETS.map((marks) => (
-          <button type="button" key={marks.join()} onClick={() => applyPreset(marks)} className="px-2 py-1 rounded-full border border-gray-300 hover:bg-gray-50">
-            {marks.join(" + ")}
-          </button>
-        ))}
-      </div>
-      {parts.map((part, i) => (
-        <fieldset key={i} className="border border-gray-200 rounded-lg p-3 space-y-2">
-          <div className="flex items-end gap-2">
-            <Field label="Label" className="w-16"><input className={inputClass} value={part.label} onChange={typed(i, "label")} maxLength={10} /></Field>
-            <Field label="Marks" className="w-20"><input type="number" min="0.5" step="0.5" required className={inputClass} value={part.marks} onChange={typed(i, "marks")} /></Field>
-            {parts.length > 2 && (
-              <button type="button" className="ml-auto text-sm text-red-600 hover:underline" onClick={() => editParts((list) => list.filter((_, n) => n !== i))}>
-                Remove part
-              </button>
-            )}
-          </div>
-          <Field label={`Part (${part.label || CQ_LABELS[i]})`}>
-            <textarea className={inputClass} rows={2} value={part.text} onChange={typed(i, "text")} />
-          </Field>
-          <div className="flex gap-4">
-            <ImageButton onToken={added(i, "text")} onError={onError} />
-            <button type="button" className="text-sm text-blue-600 hover:underline" onClick={() => added(i, "text")(TABLE_TEMPLATE)}>+ Table</button>
-          </div>
-          <Field label="Answer (optional, used in the answer key)">
-            <textarea className={inputClass} rows={1} value={part.answer} onChange={typed(i, "answer")} />
-          </Field>
-          <ImageButton onToken={added(i, "answer")} onError={onError} />
-        </fieldset>
-      ))}
-      {parts.length < CQ_LABELS.length && (
-        <button type="button" className="text-sm text-blue-600 hover:underline" onClick={() => editParts((list) => [...list, newPart(CQ_LABELS[list.length])])}>
-          + Add part
-        </button>
-      )}
-    </div>
-  );
-}
-
-function ImageButton({ onToken, onError }) {
-  const [busy, setBusy] = useState(false);
-
-  async function pick(e) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setBusy(true);
-    try {
-      const { name } = await api.uploadImage(file);
-      onToken(`![](media:${name})`);
-    } catch (err) {
-      onError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <label className="text-sm text-blue-600 hover:underline cursor-pointer shrink-0 rounded focus-within:ring-2 focus-within:ring-blue-400">
-      {busy ? "Uploading..." : "+ Image"}
-      <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={busy} onChange={pick} />
-    </label>
   );
 }
 

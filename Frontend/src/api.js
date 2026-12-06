@@ -66,15 +66,18 @@ export const api = {
     fd.append("file", file);
     return request(`/questions/upload${query({ topic })}`, { method: "POST", body: fd });
   },
-  createOcrImport: (file, subject) => {
+  createOcrImport: (file, subject, mode) => {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("subject", subject);
+    fd.append("mode", mode);
     return request("/ocr/imports", { method: "POST", body: fd });
   },
   listOcrImports: () => request("/ocr/imports"),
   getOcrImport: (id, signal) => request(`/ocr/imports/${id}`, { signal }),
   ocrFileUrl: (id) => `${V1}/ocr/imports/${id}/file`,
+  ocrPageUrl: (id, page) => `${V1}/ocr/imports/${id}/pages/${page}`,
+  cropOcrPage: (id, page, box) => request(`/ocr/imports/${id}/pages/${page}/crop`, json("POST", box)),
   deleteOcrImport: (id) => request(`/ocr/imports/${id}`, { method: "DELETE" }),
   acceptOcrQuestions: (id, questions) => request(`/ocr/imports/${id}/questions`, json("POST", { questions })),
   exportWord: async (questionIds) => {

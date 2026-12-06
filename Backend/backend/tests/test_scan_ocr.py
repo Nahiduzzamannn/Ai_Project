@@ -51,7 +51,7 @@ class VisionExtractionTests(unittest.TestCase):
             "questions": [{"text": "প্রশ্ন ১", "qtype": "short", "options": None}],
         }
         with patch.object(ocr_service.settings, "GEMINI_API_KEY", "bad_key,good_key"):
-            def fake_extract(img, api_key=None):
+            def fake_extract(img, api_key=None, **kwargs):
                 if api_key == "bad_key":
                     raise RuntimeError("Quota exceeded (429)")
                 return mock_success

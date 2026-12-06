@@ -7,7 +7,7 @@ import fitz
 from docx import Document
 
 from app.services import paper_service
-from app.services.math_render import add_word_text, render_formula
+from app.services.math_render import add_word_text, render_formula, split_math
 
 TEXT = r"সমাধান করো $\frac{a}{b} + \sqrt{2} \times \theta$ এবং $x^2 \neq \text{rate}$"
 
@@ -29,6 +29,15 @@ class FormulaExportTests(unittest.TestCase):
         loaded = Document(io.BytesIO(output.getvalue()))
         self.assertEqual(len(loaded.inline_shapes), 2)
         self.assertNotIn("frac", loaded.paragraphs[0].text)
+
+    def test_bengali_words_and_other_command_names_are_drawn(self):
+        pieces = list(split_math(r"$x^2 > 15 \text{ এবং } x \le 7$", 11))
+        self.assertEqual([image is not None for _, image in pieces], [True, False, True])
+        self.assertEqual(pieces[1][0].strip(), "এবং")
+        for token in (r"$x \ge 2$", r"$a \implies b$", r"$\tfrac{1}{2} \to \cosec A$", r"$\left(\text{ABC}\right)$"):
+            self.assertIsNotNone(render_formula(token, 11), token)
+        nested = r"$\frac{\text{টাকা}}{x}$"
+        self.assertEqual(list(split_math(nested, 11)), [(nested, None)])
 
     def test_unsupported_formula_stays_as_text(self):
         for token in (r"$\ce{H2O}$", "$বেগ = 5$"):

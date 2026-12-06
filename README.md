@@ -169,7 +169,9 @@ Its marks are the sum of the parts. Add one in **Question Bank** (type **CQ**) o
 hold parts. On the paper the parts keep their order. **Answer any** counts only that many creative questions in the
 full marks and needs them all to carry the same marks; write the matching instruction in **Instructions**.
 
-After pulling this version, update the database once:
+To scan them, choose **সৃজনশীল (CQ)** in **Scan questions** before uploading; see `Frontend/SCAN_OCR_USAGE.md`.
+
+After pulling this version, update the database once and restart the backend (the scan worker does not reload itself):
 
 ```bash
 cd Backend/backend && ../.venv/bin/alembic upgrade head

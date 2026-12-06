@@ -1,10 +1,11 @@
 """OCR imports preserve full page text and offer editable question candidates."""
 
+import io
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,14 +15,14 @@ from app.core.config import settings
 from app.models.ocr_import import OcrImport
 from app.schemas.question import QuestionCreate, QuestionOut
 from app.api.v1.questions import _save
-from app.services.ocr_service import MAX_BYTES, validate_upload
+from app.services.ocr_service import MAX_BYTES, OCR_MODES, crop_to_media, page_image, validate_upload
 
 router = APIRouter()
 UPLOAD_DIR = Path(settings.OCR_UPLOAD_DIR)
 
 
 def _details(row: OcrImport) -> dict:
-    return {"id": row.id, "filename": row.filename, "subject": row.subject,
+    return {"id": row.id, "filename": row.filename, "subject": row.subject, "mode": row.mode,
             "status": row.status, "processed_pages": row.processed_pages,
             "total_pages": row.total_pages, "error": row.error,
             "pages": row.pages, "candidates": row.candidates,
@@ -36,8 +37,11 @@ class AcceptQuestions(BaseModel):
 async def create_ocr_import(
     file: UploadFile = File(...),
     subject: str = Form(..., min_length=1, max_length=100),
+    mode: str = Form("general"),
     db: Session = Depends(get_db),
 ):
+    if mode not in OCR_MODES:
+        raise HTTPException(status_code=400, detail=f"mode must be one of: {', '.join(OCR_MODES)}")
     filename = Path(file.filename or "").name
     raw = await file.read(MAX_BYTES + 1)
     try:
@@ -47,7 +51,7 @@ async def create_ocr_import(
     UPLOAD_DIR.mkdir(exist_ok=True)
     path = UPLOAD_DIR / f"{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
     path.write_bytes(raw)
-    row = OcrImport(filename=filename, subject=subject.strip(), storage_path=str(path),
+    row = OcrImport(filename=filename, subject=subject.strip(), storage_path=str(path), mode=mode,
                     pages=[], candidates=[], status="queued", processed_pages=0,
                     total_pages=total_pages)
     try:
@@ -63,7 +67,7 @@ async def create_ocr_import(
 @router.get("/ocr/imports")
 def list_ocr_imports(db: Session = Depends(get_db)):
     rows = db.scalars(select(OcrImport).order_by(OcrImport.created_at.desc()).limit(100)).all()
-    return [{"id": row.id, "filename": row.filename, "subject": row.subject,
+    return [{"id": row.id, "filename": row.filename, "subject": row.subject, "mode": row.mode,
              "page_count": row.total_pages, "candidate_count": len(row.candidates),
              "status": row.status, "processed_pages": row.processed_pages,
              "total_pages": row.total_pages, "error": row.error,
@@ -89,6 +93,42 @@ def get_ocr_file(import_id: int, db: Session = Depends(get_db)):
     media_types = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
                    ".jpeg": "image/jpeg", ".webp": "image/webp", ".tif": "image/tiff", ".tiff": "image/tiff"}
     return FileResponse(path, media_type=media_types[path.suffix.lower()], content_disposition_type="inline")
+
+
+def _page_or_404(db: Session, import_id: int, number: int):
+    row = db.get(OcrImport, import_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="OCR import not found")
+    path = Path(row.storage_path)
+    image = page_image(path, number) if path.exists() else None
+    if image is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return image
+
+
+class CropBox(BaseModel):
+    """A rectangle on a page, as fractions of its width and height."""
+
+    x0: float = Field(..., ge=0, le=1)
+    y0: float = Field(..., ge=0, le=1)
+    x1: float = Field(..., ge=0, le=1)
+    y1: float = Field(..., ge=0, le=1)
+
+
+@router.get("/ocr/imports/{import_id}/pages/{number}")
+def get_ocr_page(import_id: int, number: int, db: Session = Depends(get_db)):
+    """A page of the scanned file as a picture, for cutting figures out by hand."""
+    buffer = io.BytesIO()
+    _page_or_404(db, import_id, number).save(buffer, format="JPEG", quality=90)
+    return Response(content=buffer.getvalue(), media_type="image/jpeg")
+
+
+@router.post("/ocr/imports/{import_id}/pages/{number}/crop", status_code=201)
+def crop_ocr_page(import_id: int, number: int, box: CropBox, db: Session = Depends(get_db)):
+    name = crop_to_media(_page_or_404(db, import_id, number), (box.x0, box.y0, box.x1, box.y1))
+    if not name:
+        raise HTTPException(status_code=400, detail="The selected area is too small")
+    return {"name": name}
 
 
 @router.delete("/ocr/imports/{import_id}")

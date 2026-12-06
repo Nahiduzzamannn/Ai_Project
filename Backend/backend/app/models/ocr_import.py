@@ -13,6 +13,8 @@ class OcrImport(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     subject: Mapped[str] = mapped_column(String(100), nullable=False)
     storage_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    # "general" (MCQ / short / broad / true-false) or "cq": picks the OCR prompt
+    mode: Mapped[str] = mapped_column(String(10), default="general", server_default="general", nullable=False)
     pages: Mapped[list] = mapped_column(JSON, nullable=False)
     candidates: Mapped[list] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False)

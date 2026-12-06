@@ -13,7 +13,7 @@ from docx.shared import Pt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.config import settings
-from app.services.math_render import add_word_text
+from app.services.math_render import MATH, add_word_text
 
 MEDIA_NAME = re.compile(r"[0-9a-f]{32}\.png")
 IMAGE = re.compile(rf"!\[[^\]\n]*\]\(media:({MEDIA_NAME.pattern})\)")
@@ -81,6 +81,84 @@ def split_blocks(text: str) -> list[tuple]:
 
 def strip_images(text: str) -> str:
     return IMAGE.sub(" ", text or "")
+
+
+_LATEX_TOKEN = re.compile(r"\\[a-zA-Z]+|\\[{}%#&_,;:! |]|[0-9]+|[A-Za-z]+|[ \t]+|[-+*/=<>^_().,|!':;\[\]{}°]")
+
+
+def _balanced_brace(text: str, start: int) -> int | None:
+    """Index after the brace group that opens at `start`, or None if it never closes."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] in "{}" and text[i - 1:i] != "\\":
+            depth += 1 if text[i] == "{" else -1
+            if not depth:
+                return i + 1
+    return None
+
+
+def _wrap_runs(text: str) -> str:
+    out, run, i = [], [], 0
+
+    def flush():
+        raw = "".join(run)
+        run.clear()
+        if not re.search(r"\\[a-zA-Z{]", raw):
+            out.append(raw)
+            return
+        # Keep list labels ("i. ") and surrounding punctuation outside the formula
+        head = re.match(r"(?:[ ,.:;)\]]|[ivx]\. )*", raw)[0]
+        body = raw[len(head):]
+        formula = body.rstrip(" ,.:;([")
+        out.append(f"{head}${formula}${body[len(formula):]}" if formula else raw)
+
+    while i < len(text):
+        end = _balanced_brace(text, i) if text[i] == "{" else None
+        match = None if end else _LATEX_TOKEN.match(text, i)
+        token = text[i:end] if end else (match[0] if match else "")
+        # Words end a formula, except single variables and point names such as ABC
+        word = token.isascii() and token.isalpha() and len(token) > 1 and not (token.isupper() and len(token) <= 4)
+        if token and not word and token not in ("{", "}"):
+            run.append(token)
+            i += len(token)
+        else:
+            flush()
+            out.append(token or text[i])
+            i += len(token or text[i])
+    flush()
+    return "".join(out)
+
+
+def _is_row(line: str) -> bool:
+    line = line.strip()
+    return line.startswith("|") and line.endswith("|") and len(_cells(line)) >= 2
+
+
+def repair_tables(text: str) -> str:
+    """Add the |---| line a scan sometimes leaves out below a table's first row."""
+    lines = (text or "").split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        out.append(line)
+        below = lines[i + 1] if i + 1 < len(lines) else ""
+        if (_is_row(line) and not (i and _is_row(lines[i - 1])) and _is_row(below)
+                and not _SEPARATOR.fullmatch(below.strip()) and len(_cells(line)) == len(_cells(below))):
+            out.append("|" + "---|" * len(_cells(line)))
+    return "\n".join(out)
+
+
+def wrap_bare_latex(text: str) -> str:
+    """Put $...$ around LaTeX that a scan returned without it, e.g. "\\frac{1}{2}"."""
+    # Table cells first, one at a time, so that a formula never swallows a column break
+    text = "\n".join(
+        "| " + " | ".join(wrap_bare_latex(cell) for cell in _cells(line)) + " |"
+        if "\\" in line and _is_row(line) else line
+        for line in (text or "").split("\n")
+    )
+    parts = re.split(f"({MATH.pattern[1:-1]}|!\\[[^\\]\n]*\\]\\(media:[^)]*\\))", text)
+    # Odd positions are formulas and pictures; a stray $ means the text is not safe to touch
+    parts[::2] = [_wrap_runs(p) if "\\" in p and "$" not in p else p for p in parts[::2]]
+    return "".join(parts)
 
 
 def media_path(name: str) -> Path:

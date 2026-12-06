@@ -48,6 +48,7 @@ def process_import(import_id: int) -> None:
             return
         filename = row.filename
         total_pages = row.total_pages
+        mode = row.mode
         source = Path(row.storage_path)
         already_done = row.processed_pages
 
@@ -65,7 +66,7 @@ def process_import(import_id: int) -> None:
             with SessionLocal.begin() as db:
                 row = db.get(OcrImport, import_id)
                 row.heartbeat_at = utcnow()
-            result = recognize_page(number, image, total_pages=total_pages)
+            result = recognize_page(number, image, total_pages=total_pages, mode=mode)
             with SessionLocal.begin() as db:
                 row = db.get(OcrImport, import_id)
                 row.pages = [*row.pages, result]
