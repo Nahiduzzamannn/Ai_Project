@@ -45,6 +45,7 @@ class Settings(BaseSettings):
             return []
         return [k.strip() for k in self.GEMINI_API_KEY.split(",") if k.strip()]
 
+    MEDIA_DIR: str = os.getenv("MEDIA_DIR", "uploaded_media")  # pictures used in questions
     OCR_UPLOAD_DIR: str = os.getenv("OCR_UPLOAD_DIR", "uploaded_ocr")
     OCR_WORKER_POLL_SECONDS: float = float(os.getenv("OCR_WORKER_POLL_SECONDS", "2"))
     OCR_STALE_SECONDS: int = int(os.getenv("OCR_STALE_SECONDS", "900"))

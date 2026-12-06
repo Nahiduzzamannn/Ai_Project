@@ -21,17 +21,19 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
-    KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
+    Image as Picture, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
 )
 
+from app.services.content import fit_image, split_blocks, text_blocks
 from app.services.math_render import split_math
 
-SECTION_ORDER = ["mcq", "true_false", "short", "broad"]
+SECTION_ORDER = ["mcq", "true_false", "short", "broad", "cq"]
 SECTION_TITLES = {
     "mcq": "Multiple Choice Questions",
     "true_false": "True / False",
     "short": "Short Answer Questions",
     "broad": "Broad Questions",
+    "cq": "Creative Questions",
 }
 OPTION_LABELS = "abcdefghij"
 
@@ -132,6 +134,45 @@ def _paragraph(style: ParagraphStyle, text: str, before: str = "", after: str = 
     return Paragraph(before + "".join(out) + after, style)
 
 
+def _picture(name: str, max_width: float) -> Picture:
+    path, width, height = fit_image(name, max_width)
+    return Picture(path, width=width, height=height)
+
+
+def _table(style: ParagraphStyle, rows: list[list[str]], width: float) -> Table:
+    cell_width = width / len(rows[0])
+    cell_style = ParagraphStyle("cell", parent=style, leftIndent=0, spaceBefore=0, spaceAfter=0)
+    data = [[[_picture(value, cell_width - 12) if kind == "image" else _paragraph(cell_style, value)
+              for kind, value in split_blocks(cell)] or "" for cell in row] for row in rows]
+    # Right-aligned and narrower than the frame, so it starts at the text's indent
+    table = Table(data, colWidths=[cell_width] * len(rows[0]), hAlign="RIGHT", repeatRows=1,
+                  spaceBefore=3, spaceAfter=3)
+    table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    return table
+
+
+def _content(style: ParagraphStyle, text: str, width: float, before: str = "", after: str = "") -> list:
+    """Flowables for question text (paragraphs, pictures, tables) indented like `style`."""
+    inner = width - style.leftIndent
+    blocks = text_blocks(text, ends=True)
+    flowables = []
+    for index, (kind, value) in enumerate(blocks):
+        if kind == "text":
+            head = before if index == 0 else ""
+            tail = after if index == len(blocks) - 1 else ""
+            if value or head or tail:
+                flowables.append(_paragraph(style, value, head, tail))
+        elif kind == "image":
+            holder = Table([[_picture(value, inner)]], colWidths=[width], hAlign="LEFT")
+            holder.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), style.leftIndent),
+                                        ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+            flowables.append(holder)
+        else:
+            flowables.append(_table(style, value, inner))
+    return flowables
+
+
 def render_pdf(
     sets: list[dict],
     title: str,
@@ -139,6 +180,7 @@ def render_pdf(
     duration: str | None = None,
     instructions: str | None = None,
     include_answer_key: bool = True,
+    cq_answer_count: int | None = None,
 ) -> bytes:
     font, font_bold = _register_font()
     styles = getSampleStyleSheet()
@@ -160,12 +202,17 @@ def render_pdf(
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
                             topMargin=16 * mm, bottomMargin=16 * mm, title=title)
+    text_width = doc.width - 12  # the page frame pads 6pt on each side
     story = []
 
     for set_idx, qset in enumerate(sets):
         if set_idx > 0:
             story.append(PageBreak())
-        total_marks = sum(q["marks"] for _, items in qset["sections"] for q in items)
+        section_totals = {qtype: sum(q["marks"] for q in items) for qtype, items in qset["sections"]}
+        if cq_answer_count and "cq" in section_totals:
+            # every creative question carries the same marks (checked by the caller)
+            section_totals["cq"] = cq_answer_count * dict(qset["sections"])["cq"][0]["marks"]
+        total_marks = sum(section_totals.values())
         story.append(Paragraph(escape(title).replace("\n", "<br/>"), s_title))
         if subtitle:
             story.append(Paragraph(escape(subtitle).replace("\n", "<br/>"), s_sub))
@@ -188,22 +235,29 @@ def render_pdf(
 
         number = 1
         for qtype, items in qset["sections"]:
-            section_marks = sum(q["marks"] for q in items)
+            count = f"{len(items)} questions"
+            if qtype == "cq" and cq_answer_count:
+                count = f"Answer any {cq_answer_count} of {len(items)}"
             story.append(Paragraph(
                 f"{SECTION_TITLES.get(qtype, qtype.title())} "
-                f"<font size=9>({len(items)} questions, {_fmt_marks(section_marks)} marks)</font>",
+                f"<font size=9>({count}, {_fmt_marks(section_totals[qtype])} marks)</font>",
                 s_section,
             ))
             for q in items:
-                block = [_paragraph(
-                    s_q, q["text"], f"<b>{number}.</b> ",
-                    f" <font size=9 color='#555555'>[{_fmt_marks(q['marks'])}]</font>",
-                )]
+                # A creative question shows marks beside each part instead of a total
+                marks = "" if q.get("parts") else f" <font size=9 color='#555555'>[{_fmt_marks(q['marks'])}]</font>"
+                block = _content(s_q, q["text"], text_width, f"<b>{number}.</b> ", marks)
                 if q["display_options"] and qtype == "mcq":
                     for idx, opt in enumerate(q["display_options"]):
-                        block.append(_paragraph(s_opt, opt, f"({OPTION_LABELS[idx]}) "))
+                        block.extend(_content(s_opt, opt, text_width, f"({OPTION_LABELS[idx]}) "))
                 elif qtype == "true_false":
                     block.append(Paragraph("(True / False)", s_opt))
+                # Parts of a creative question always keep their order
+                for part in q.get("parts") or []:
+                    block.extend(_content(
+                        s_opt, part["text"], text_width, f"({escape(part['label'])}) ",
+                        f" <font size=9 color='#555555'>[{_fmt_marks(part['marks'])}]</font>",
+                    ))
                 block.append(Spacer(1, 6))
                 story.append(KeepTogether(block))
                 number += 1
@@ -218,11 +272,13 @@ def render_pdf(
             for qtype, items in qset["sections"]:
                 story.append(Paragraph(SECTION_TITLES.get(qtype, qtype), s_section))
                 for q in items:
-                    if q.get("answer_label"):
-                        ans = f"({q['answer_label']}) {q['answer']}"
+                    if q.get("parts"):
+                        answers = [(f"({escape(p['label'])}) ", p.get("answer")) for p in q["parts"]]
                     else:
-                        ans = q.get("answer") or "—"
-                    story.append(_paragraph(s_small, ans, f"<b>{number}.</b> "))
+                        label = f"({q['answer_label']}) " if q.get("answer_label") else ""
+                        answers = [(label, q.get("answer"))]
+                    for label, answer in answers:
+                        story.extend(_content(s_small, answer or "—", text_width, f"<b>{number}.</b> {label}"))
                     story.append(Spacer(1, 3))
                     number += 1
 

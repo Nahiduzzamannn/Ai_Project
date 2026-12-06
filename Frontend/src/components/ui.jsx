@@ -1,10 +1,11 @@
 import { useEffect } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { api } from "../api";
+import { IMAGE_SPLIT, splitTables } from "./content";
 
-export function RichText({ text = "" }) {
-  const parts = text.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+\$)/g);
-  return <span className="whitespace-pre-wrap font-[Nirmala_UI,SolaimanLipi,sans-serif]">{parts.map((part, index) => {
+function Formulas({ text }) {
+  return text.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+\$)/g).map((part, index) => {
     if (part.startsWith("$") && part.endsWith("$")) {
       const displayMode = part.startsWith("$$");
       const formula = part.slice(displayMode ? 2 : 1, displayMode ? -2 : -1);
@@ -13,7 +14,40 @@ export function RichText({ text = "" }) {
       } catch { return <span key={index}>{part}</span>; }
     }
     return <span key={index}>{part}</span>;
-  })}</span>;
+  });
+}
+
+function Inline({ text }) {
+  // split() with one capture group puts the picture names at the odd positions
+  return text.split(IMAGE_SPLIT).map((part, index) =>
+    index % 2
+      ? <img key={index} src={api.mediaUrl(part)} alt="Question figure" className="inline-block align-top max-w-full max-h-72 my-1" />
+      : <Formulas key={index} text={part} />
+  );
+}
+
+const TEXT_STYLE = "whitespace-pre-wrap font-[Nirmala_UI,SolaimanLipi,sans-serif]";
+
+export function RichText({ text = "" }) {
+  const blocks = splitTables(text);
+  if (!blocks.some((b) => b.rows)) return <span className={TEXT_STYLE}><Inline text={text} /></span>;
+  return (
+    <div className={TEXT_STYLE}>
+      {blocks.map((block, i) => block.rows ? (
+        <div key={i} className="overflow-x-auto overflow-y-hidden my-2 pb-1">
+          <table className="border-collapse">
+            <tbody>
+              {block.rows.map((row, r) => (
+                <tr key={r} className={r === 0 ? "font-semibold bg-gray-50" : ""}>
+                  {row.map((cell, c) => <td key={c} className="border border-gray-300 px-2 py-1 align-top"><Inline text={cell} /></td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <div key={i}><Inline text={block.text} /></div>)}
+    </div>
+  );
 }
 
 export function Card({ title, subtitle, actions, children, className = "" }) {
@@ -153,7 +187,7 @@ export function Badge({ children, color = "gray" }) {
 export function QuestionView({ q }) {
   return (
     <div>
-      <p className="text-gray-900"><RichText text={q.text} /></p>
+      <div className="text-gray-900"><RichText text={q.text} /></div>
       {q.options && q.qtype === "mcq" && (
         <ol className="mt-1 ml-5 text-sm text-gray-700 list-[lower-alpha]">
           {q.options.map((o, i) => (
@@ -163,10 +197,28 @@ export function QuestionView({ q }) {
           ))}
         </ol>
       )}
+      {q.parts?.length > 0 && (
+        <ol className="mt-2 space-y-1 text-sm text-gray-700">
+          {q.parts.map((part, i) => (
+            <li key={i} className="flex gap-2">
+              <span className="font-semibold shrink-0">({part.label})</span>
+              <div className="flex-1 min-w-0">
+                <RichText text={part.text} />
+                {part.answer && (
+                  <div className="text-green-700">
+                    <span className="font-semibold">Answer:</span> <RichText text={part.answer} />
+                  </div>
+                )}
+              </div>
+              <span className="text-xs text-gray-500 shrink-0">[{part.marks}]</span>
+            </li>
+          ))}
+        </ol>
+      )}
       {q.answer && q.qtype !== "mcq" && (
-        <p className="mt-1 text-sm text-green-700">
+        <div className="mt-1 text-sm text-green-700">
           <span className="font-semibold">Answer:</span> <RichText text={q.answer} />
-        </p>
+        </div>
       )}
     </div>
   );

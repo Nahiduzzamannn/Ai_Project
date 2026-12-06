@@ -1,12 +1,18 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Alert, Badge, Button, Card, Field, QuestionView } from "./ui";
-import { QTYPE_LABELS, inputClass } from "./constants";
+import { CQ_LABELS, CQ_PRESETS, QTYPE_LABELS, inputClass } from "./constants";
+import { TABLE_TEMPLATE, appendLine } from "./content";
+
+const newPart = (label, marks = "") => ({ label, text: "", marks, answer: "" });
+const presetParts = (marks) => marks.map((m, i) => newPart(CQ_LABELS[i], m));
+const totalMarks = (parts) => parts.reduce((sum, p) => sum + (Number(p.marks) || 0), 0);
 
 const EMPTY = {
   text: "",
   qtype: "mcq",
   options: ["", "", "", ""],
+  parts: presetParts(CQ_PRESETS[0]),
   answer: "",
   marks: 1,
   difficulty: "medium",
@@ -64,7 +70,11 @@ export default function QuestionBankTab({ documents, selectedIds, setSelectedIds
   }
 
   async function copyQuestion(q) {
-    const content = [q.text, ...(q.qtype === "mcq" ? (q.options || []).map((o, i) => `${"abcdefgh"[i]}) ${o}`) : [])].join("\n");
+    const content = [
+      q.text,
+      ...(q.qtype === "mcq" ? (q.options || []).map((o, i) => `${"abcdefgh"[i]}) ${o}`) : []),
+      ...(q.parts || []).map((p) => `(${p.label}) ${p.text} [${p.marks}]`),
+    ].join("\n");
     try { await navigator.clipboard.writeText(content); }
     catch { setErr("Clipboard access failed. Use the Word export instead."); }
   }
@@ -234,6 +244,7 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
           ...EMPTY,
           ...initial,
           options: initial.qtype === "mcq" ? [...(initial.options || [])] : EMPTY.options,
+          parts: initial.qtype === "cq" ? initial.parts.map((p) => ({ ...p, answer: p.answer || "" })) : EMPTY.parts,
           answer: initial.answer || "",
           topic: initial.topic || "",
         }
@@ -246,16 +257,25 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
   function setQtype(qtype) {
-    const marks = { mcq: 1, true_false: 1, short: 2, broad: 5 }[qtype];
+    const marks = { mcq: 1, true_false: 1, short: 2, broad: 5, cq: 10 }[qtype];
     setForm({ ...form, qtype, marks, answer: qtype === "true_false" ? "True" : "" });
   }
 
-  function setOption(i, value) {
-    const options = [...form.options];
-    const wasAnswer = form.answer === options[i];
-    options[i] = value;
-    setForm({ ...form, options, answer: wasAnswer ? value : form.answer });
+  // `change` gets the latest value, so an upload that finishes late does not undo typing
+  function editOption(i, change) {
+    setForm((f) => {
+      const options = [...f.options];
+      const value = change(options[i]);
+      const answer = f.answer === options[i] ? value : f.answer;
+      options[i] = value;
+      return { ...f, options, answer };
+    });
   }
+
+  const addTo = (key) => (piece) => setForm((f) => ({ ...f, [key]: appendLine(f[key], piece) }));
+  const isCq = form.qtype === "cq";
+  const parts = isCq ? form.parts : null;
+  const needsPreview = isCq || /\$|\||media:/.test([form.text, form.answer, ...(form.qtype === "mcq" ? form.options : [])].join(" "));
 
   async function submit(e) {
     e.preventDefault();
@@ -265,8 +285,11 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
       text: form.text.trim(),
       qtype: form.qtype,
       options: form.qtype === "mcq" ? form.options.filter((o) => o.trim()) : null,
-      answer: form.answer || null,
-      marks: Number(form.marks),
+      parts: parts && parts
+        .filter((p) => p.text.trim() || p.answer.trim())
+        .map((p) => ({ label: p.label.trim(), text: p.text.trim(), marks: Number(p.marks), answer: p.answer.trim() || null })),
+      answer: isCq ? null : form.answer || null,
+      marks: isCq ? totalMarks(parts) || 1 : Number(form.marks),
       difficulty: form.difficulty,
       topic: form.topic.trim() || null,
       document_id: initial?.document_id ?? null,
@@ -277,7 +300,10 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
       if (initial) await api.updateQuestion(initial.id, body);
       else await api.createQuestion(body);
       if (!initial) {
-        setForm({ ...EMPTY, qtype: form.qtype, marks: form.marks, difficulty: form.difficulty, topic: form.topic });
+        setForm({
+          ...EMPTY, qtype: form.qtype, marks: form.marks, difficulty: form.difficulty, topic: form.topic,
+          parts: isCq ? presetParts(parts.map((p) => p.marks)) : EMPTY.parts,
+        });
         setMsg("Question added.");
       }
       onSaved();
@@ -303,9 +329,15 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
             </button>
           ))}
         </div>
-        <Field label="Question">
-          <textarea className={inputClass} rows={2} value={form.text} onChange={set("text")} required />
-        </Field>
+        <div>
+          <Field label={isCq ? "Stimulus (উদ্দীপক)" : "Question"}>
+            <textarea className={inputClass} rows={form.text.includes("\n") ? 6 : 2} value={form.text} onChange={set("text")} required />
+          </Field>
+          <div className="flex gap-4 mt-1">
+            <ImageButton onToken={addTo("text")} onError={setErr} />
+            <button type="button" className="text-sm text-blue-600 hover:underline" onClick={() => addTo("text")(TABLE_TEMPLATE)}>+ Table</button>
+          </div>
+        </div>
 
         {form.qtype === "mcq" && (
           <div className="space-y-1.5">
@@ -321,7 +353,8 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
                   title="Correct answer"
                 />
                 <span className="text-sm text-gray-500 w-5">{"abcdefgh"[i]})</span>
-                <input className={inputClass} value={o} onChange={(e) => setOption(i, e.target.value)} />
+                <input className={inputClass} value={o} onChange={(e) => editOption(i, () => e.target.value)} />
+                <ImageButton onToken={(token) => editOption(i, (old) => `${old} ${token}`.trim())} onError={setErr} />
               </div>
             ))}
             {form.options.length < 8 && (
@@ -340,14 +373,26 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
           </Field>
         )}
         {(form.qtype === "short" || form.qtype === "broad") && (
-          <Field label="Answer (optional, used in the answer key)">
-            <textarea className={inputClass} rows={2} value={form.answer} onChange={set("answer")} />
-          </Field>
+          <div>
+            <Field label="Answer (optional, used in the answer key)">
+              <textarea className={inputClass} rows={2} value={form.answer} onChange={set("answer")} />
+            </Field>
+            <ImageButton onToken={addTo("answer")} onError={setErr} />
+          </div>
+        )}
+
+        {isCq && <CQParts parts={form.parts} setForm={setForm} onError={setErr} />}
+
+        {needsPreview && (
+          <div className="border border-gray-200 rounded-lg p-3">
+            <span className="block text-xs font-medium text-gray-500 mb-1">Preview</span>
+            <QuestionView q={{ ...form, parts, answer: isCq ? "" : form.answer, options: form.options.filter((o) => o.trim()) }} />
+          </div>
         )}
 
         <div className="grid grid-cols-3 gap-2">
           <Field label="Marks">
-            <input type="number" min="0.5" step="0.5" className={inputClass} value={form.marks} onChange={set("marks")} />
+            <input type="number" min="0.5" step="0.5" className={inputClass} value={isCq ? totalMarks(form.parts) : form.marks} onChange={set("marks")} disabled={isCq} />
           </Field>
           <Field label="Difficulty">
             <select className={inputClass} value={form.difficulty} onChange={set("difficulty")}>
@@ -371,6 +416,88 @@ function QuestionForm({ initial, topics, onSaved, onCancel }) {
         <Alert kind="success" onClose={() => setMsg("")}>{msg}</Alert>
       </form>
     </Card>
+  );
+}
+
+function CQParts({ parts, setForm, onError }) {
+  const editParts = (change) => setForm((f) => ({ ...f, parts: change(f.parts) }));
+  const editPart = (i, key, change) =>
+    editParts((list) => list.map((p, n) => (n === i ? { ...p, [key]: change(p[key]) } : p)));
+  const typed = (i, key) => (e) => editPart(i, key, () => e.target.value);
+  const added = (i, key) => (piece) => editPart(i, key, (old) => appendLine(old, piece));
+
+  function applyPreset(marks) {
+    const lost = parts.slice(marks.length).some((p) => p.text.trim() || p.answer.trim());
+    if (lost && !confirm(`Remove the parts after ${CQ_LABELS[marks.length - 1]} and their text?`)) return;
+    editParts((list) => marks.map((m, i) => ({ ...(list[i] || newPart(CQ_LABELS[i])), marks: m })));
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
+        Usual marks:
+        {CQ_PRESETS.map((marks) => (
+          <button type="button" key={marks.join()} onClick={() => applyPreset(marks)} className="px-2 py-1 rounded-full border border-gray-300 hover:bg-gray-50">
+            {marks.join(" + ")}
+          </button>
+        ))}
+      </div>
+      {parts.map((part, i) => (
+        <fieldset key={i} className="border border-gray-200 rounded-lg p-3 space-y-2">
+          <div className="flex items-end gap-2">
+            <Field label="Label" className="w-16"><input className={inputClass} value={part.label} onChange={typed(i, "label")} maxLength={10} /></Field>
+            <Field label="Marks" className="w-20"><input type="number" min="0.5" step="0.5" required className={inputClass} value={part.marks} onChange={typed(i, "marks")} /></Field>
+            {parts.length > 2 && (
+              <button type="button" className="ml-auto text-sm text-red-600 hover:underline" onClick={() => editParts((list) => list.filter((_, n) => n !== i))}>
+                Remove part
+              </button>
+            )}
+          </div>
+          <Field label={`Part (${part.label || CQ_LABELS[i]})`}>
+            <textarea className={inputClass} rows={2} value={part.text} onChange={typed(i, "text")} />
+          </Field>
+          <div className="flex gap-4">
+            <ImageButton onToken={added(i, "text")} onError={onError} />
+            <button type="button" className="text-sm text-blue-600 hover:underline" onClick={() => added(i, "text")(TABLE_TEMPLATE)}>+ Table</button>
+          </div>
+          <Field label="Answer (optional, used in the answer key)">
+            <textarea className={inputClass} rows={1} value={part.answer} onChange={typed(i, "answer")} />
+          </Field>
+          <ImageButton onToken={added(i, "answer")} onError={onError} />
+        </fieldset>
+      ))}
+      {parts.length < CQ_LABELS.length && (
+        <button type="button" className="text-sm text-blue-600 hover:underline" onClick={() => editParts((list) => [...list, newPart(CQ_LABELS[list.length])])}>
+          + Add part
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ImageButton({ onToken, onError }) {
+  const [busy, setBusy] = useState(false);
+
+  async function pick(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    try {
+      const { name } = await api.uploadImage(file);
+      onToken(`![](media:${name})`);
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <label className="text-sm text-blue-600 hover:underline cursor-pointer shrink-0 rounded focus-within:ring-2 focus-within:ring-blue-400">
+      {busy ? "Uploading..." : "+ Image"}
+      <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={busy} onChange={pick} />
+    </label>
   );
 }
 
@@ -428,6 +555,7 @@ function UploadCard({ onUploaded }) {
         <p>
           CSV columns: <code>text, qtype, options, answer, marks, difficulty, topic</code>. Separate MCQ
           options with <code>|</code>. qtype is one of <code>mcq, true_false, short, broad</code>.
+          Creative questions (<code>cq</code>) can only be imported from JSON, with a <code>parts</code> list.
         </p>
         <a href={api.templateUrl} className="text-blue-600 hover:underline">Download CSV template</a>
       </div>

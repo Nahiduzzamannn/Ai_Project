@@ -15,6 +15,8 @@ export default function PaperTab({ documents, selectedIds, setSelectedIds }) {
     num_true_false: 0,
     num_short: 4,
     num_broad: 2,
+    num_cq: 0,
+    cq_answer_count: "",
     topic: "",
     difficulty: "",
     document_id: "",
@@ -51,6 +53,7 @@ export default function PaperTab({ documents, selectedIds, setSelectedIds }) {
       shuffle_options: form.shuffle_options,
       include_answer_key: form.include_answer_key,
       seed: form.seed === "" ? null : Number(form.seed),
+      cq_answer_count: Number(form.cq_answer_count) || null,
     };
     if (mode === "selected") {
       if (selectedIds.length === 0) return setErr("No questions selected. Pick them in the Question Bank tab.");
@@ -61,6 +64,7 @@ export default function PaperTab({ documents, selectedIds, setSelectedIds }) {
         num_true_false: form.num_true_false,
         num_short: form.num_short,
         num_broad: form.num_broad,
+        num_cq: form.num_cq,
         topic: form.topic || null,
         difficulty: form.difficulty || null,
         document_id: form.document_id ? Number(form.document_id) : null,
@@ -111,7 +115,7 @@ export default function PaperTab({ documents, selectedIds, setSelectedIds }) {
             <p className="text-sm text-gray-500">
               How many questions of each type to pick at random from the bank:
             </p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <Field label="MCQ">
                 <input type="number" min="0" className={inputClass} value={form.num_mcq} onChange={set("num_mcq")} />
               </Field>
@@ -123,6 +127,9 @@ export default function PaperTab({ documents, selectedIds, setSelectedIds }) {
               </Field>
               <Field label="Broad">
                 <input type="number" min="0" className={inputClass} value={form.num_broad} onChange={set("num_broad")} />
+              </Field>
+              <Field label="CQ">
+                <input type="number" min="0" className={inputClass} value={form.num_cq} onChange={set("num_cq")} />
               </Field>
             </div>
             <div className="grid sm:grid-cols-3 gap-3">
@@ -191,6 +198,9 @@ export default function PaperTab({ documents, selectedIds, setSelectedIds }) {
               <input type="number" className={inputClass} placeholder="random" value={form.seed} onChange={set("seed")} />
             </Field>
           </div>
+          <Field label="Creative questions: answer any (optional, e.g. 5)">
+            <input type="number" min="1" className={inputClass} placeholder="all" value={form.cq_answer_count} onChange={(e) => setForm({ ...form, cq_answer_count: e.target.value })} />
+          </Field>
           <div className="space-y-1.5 text-sm text-gray-700">
             <label className="flex items-center gap-2">
               <input type="checkbox" className="h-4 w-4 accent-purple-600" checked={form.shuffle_questions} onChange={set("shuffle_questions")} />
@@ -212,7 +222,8 @@ export default function PaperTab({ documents, selectedIds, setSelectedIds }) {
           <Alert kind="success" onClose={() => setMsg("")}>{msg}</Alert>
           <p className="text-xs text-gray-500">
             Set A keeps the original order. Every other set has the same questions, shuffled
-            within each section (MCQ, True/False, Short, Broad).
+            within each section (MCQ, True/False, Short, Broad, Creative). The parts of a creative
+            question keep their order.
           </p>
         </div>
       </Card>

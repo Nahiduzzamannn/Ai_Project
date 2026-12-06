@@ -84,6 +84,14 @@ export const api = {
   },
   templateUrl: `${V1}/questions/template.csv`,
 
+  // Pictures used inside questions
+  uploadImage: (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request("/media", { method: "POST", body: fd });
+  },
+  mediaUrl: (name) => `${V1}/media/${name}`,
+
   // Question paper -> returns { blob, filename, seed }
   buildPaper: async (body) => {
     const res = await fetch(`${V1}/questions/paper`, json("POST", body));

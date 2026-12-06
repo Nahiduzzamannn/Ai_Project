@@ -13,11 +13,13 @@ class Question(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
 
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    # "mcq", "true_false", "short" or "broad"
+    # "mcq", "true_false", "short", "broad" or "cq"
     qtype: Mapped[str] = mapped_column(String(20), nullable=False, default="short", index=True)
     # MCQ options as a list of strings (null for other types)
     options: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Creative questions: `text` is the stimulus, each part is {label, text, marks, answer}
+    parts: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     marks: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
     difficulty: Mapped[str] = mapped_column(String(20), nullable=False, default="medium")
     topic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)

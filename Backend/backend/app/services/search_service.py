@@ -13,6 +13,7 @@ import logging
 import time
 
 from app.core.config import settings
+from app.services.content import strip_images
 
 log = logging.getLogger(__name__)
 
@@ -231,10 +232,11 @@ def search_chunks(
 # ---------- Question bank ----------
 
 def _question_source(q) -> dict:
+    parts = q.parts or []
     return {
-        "text": q.text,
-        "options": " | ".join(q.options or []),
-        "answer": q.answer or "",
+        "text": strip_images("\n".join([q.text, *(p["text"] for p in parts)])),
+        "options": strip_images(" | ".join(q.options or [])),
+        "answer": strip_images("\n".join([q.answer or "", *(p.get("answer") or "" for p in parts)]).strip()),
         "qtype": q.qtype,
         "difficulty": q.difficulty,
         "topic": q.topic or "",

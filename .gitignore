@@ -22,6 +22,7 @@ Thumbs.db
 # Project data 
 Backend/backend/uploaded_pdfs/
 Backend/backend/uploaded_ocr/
+Backend/backend/uploaded_media/
 .runtime/
 !.env.example
 

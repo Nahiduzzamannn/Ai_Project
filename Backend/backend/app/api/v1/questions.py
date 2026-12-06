@@ -21,7 +21,8 @@ from docx.shared import Pt
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import Text, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_db
@@ -30,7 +31,7 @@ from app.schemas.question import (
     PaperRequest, QuestionCreate, QuestionList, QuestionOut, QuestionUpdate,
 )
 from app.services import paper_service, search_service
-from app.services.math_render import add_word_text
+from app.services.content import MissingImage, add_word_content
 
 router = APIRouter()
 
@@ -87,8 +88,10 @@ def list_questions(
             stmt = stmt.where(Question.id.in_(ranked_ids or [-1]))
         else:
             like = f"%{q.strip()}%"
+            # jsonb prints Bengali as characters; plain json keeps the \u escapes it was saved with
             stmt = stmt.where(or_(Question.text.ilike(like), Question.topic.ilike(like),
-                                  Question.answer.ilike(like)))
+                                  Question.answer.ilike(like),
+                                  cast(cast(Question.parts, JSONB), Text).ilike(like)))
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     if ranked_ids:
@@ -238,12 +241,17 @@ def export_word(body: WordRequest, db: Session = Depends(get_db)):
     style = doc.styles["Normal"]
     style.font.name = "Nirmala UI"
     style.font.size = Pt(12)
-    for index, qid in enumerate(body.question_ids, 1):
-        q = found[qid]
-        add_word_text(doc.add_paragraph(), f"{index}. {q.text}")
-        if q.qtype == "mcq" and q.options:
-            for label, option in zip("abcdefgh", q.options):
-                add_word_text(doc.add_paragraph(style="Normal"), f"{label}) {option}")
+    try:
+        for index, qid in enumerate(body.question_ids, 1):
+            q = found[qid]
+            add_word_content(doc, q.text, f"{index}. ")
+            if q.qtype == "mcq" and q.options:
+                for label, option in zip("abcdefgh", q.options):
+                    add_word_content(doc, option, f"{label}) ")
+            for part in q.parts or []:
+                add_word_content(doc, part["text"], f"({part['label']}) ", f"  [{part['marks']:g}]")
+    except MissingImage as e:
+        raise HTTPException(status_code=400, detail=str(e))
     output = io.BytesIO()
     doc.save(output)
     return Response(
@@ -273,7 +281,7 @@ def build_paper(body: PaperRequest, db: Session = Depends(get_db)):
         chosen = [found[i] for i in body.question_ids]
     else:
         wanted = {"mcq": body.num_mcq, "true_false": body.num_true_false,
-                  "short": body.num_short, "broad": body.num_broad}
+                  "short": body.num_short, "broad": body.num_broad, "cq": body.num_cq}
         if sum(wanted.values()) == 0:
             raise HTTPException(status_code=400, detail="Choose questions or set how many of each type")
         chosen = []
@@ -293,15 +301,27 @@ def build_paper(body: PaperRequest, db: Session = Depends(get_db)):
 
     questions = [
         {"id": q.id, "qtype": q.qtype, "text": q.text, "options": q.options,
-         "answer": q.answer, "marks": q.marks}
+         "answer": q.answer, "parts": q.parts, "marks": q.marks}
         for q in chosen
     ]
+    if body.cq_answer_count:
+        marks = [q.marks for q in chosen if q.qtype == "cq"]
+        if body.cq_answer_count > len(marks):
+            raise HTTPException(status_code=400, detail=(
+                f"Cannot ask to answer {body.cq_answer_count} creative questions: the paper has {len(marks)}"))
+        if len(set(marks)) > 1:
+            raise HTTPException(status_code=400, detail=(
+                "'Answer any' needs every creative question on the paper to carry the same marks"))
     sets = paper_service.build_sets(
         questions, body.num_sets, body.shuffle_questions, body.shuffle_options, seed
     )
-    pdf = paper_service.render_pdf(
-        sets, body.title, body.subtitle, body.duration, body.instructions, body.include_answer_key
-    )
+    try:
+        pdf = paper_service.render_pdf(
+            sets, body.title, body.subtitle, body.duration, body.instructions, body.include_answer_key,
+            body.cq_answer_count,
+        )
+    except MissingImage as e:
+        raise HTTPException(status_code=400, detail=str(e))
     filename = f"question_paper_{datetime.now():%Y%m%d_%H%M%S}.pdf"
     return Response(
         content=pdf,

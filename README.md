@@ -160,7 +160,28 @@ Plants make food by photosynthesis.,true_false,,True,1,easy,Plants
 Define osmosis.,short,,Movement of water across a membrane...,2,medium,Cell Biology
 ```
 
-`qtype` is one of `mcq`, `true_false`, `short` or `broad`. A JSON upload is a list of objects with the same fields, where `options` is an array.
+`qtype` is one of `mcq`, `true_false`, `short`, `broad` or `cq`. A JSON upload is a list of objects with the same fields, where `options` is an array.
+
+### Creative questions (সৃজনশীল / CQ)
+
+A `cq` question has a stimulus (`text`) and 2 to 6 `parts`, each `{"label": "ক", "text": "...", "marks": 2, "answer": null}`.
+Its marks are the sum of the parts. Add one in **Question Bank** (type **CQ**) or import it from JSON; CSV cannot
+hold parts. On the paper the parts keep their order. **Answer any** counts only that many creative questions in the
+full marks and needs them all to carry the same marks; write the matching instruction in **Instructions**.
+
+After pulling this version, update the database once:
+
+```bash
+cd Backend/backend && ../.venv/bin/alembic upgrade head
+```
+
+### Pictures and tables in questions
+
+In **Question Bank**, use **+ Image** and **+ Table** while adding or editing a question. A table is written
+as a Markdown pipe table inside the question text; a picture appears as `![](media:<name>.png)` and its file is
+stored in `Backend/backend/uploaded_media/`. Both are shown in the browser, the question paper PDF and the Word
+draft. Merged table cells are not supported. Deleting a question keeps its pictures. Back up this folder
+together with the database.
 
 ## Notes
 
