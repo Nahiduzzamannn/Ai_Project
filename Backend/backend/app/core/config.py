@@ -9,15 +9,24 @@ backend_env = Path(__file__).resolve().parents[2] / ".env"
 if backend_env.exists():
     load_dotenv(backend_env)
 
+def database_url(url: str) -> str:
+    """Hosts such as Neon hand out postgresql:// or postgres://, which SQLAlchemy 2.1 reads as the newer
+    psycopg driver; this app installs psycopg2, so name it explicitly."""
+    for prefix in ("postgres://", "postgresql://", "postgresql+psycopg://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg2://" + url[len(prefix):]
+    return url
+
+
 class Settings(BaseSettings):
     APP_NAME: str = "AI PDF RAG Backend"
     API_V1_PREFIX: str = "/api/v1"
 
     # Load from environment with os.getenv for explicit control
-    DATABASE_URL: str = os.getenv(
+    DATABASE_URL: str = database_url(os.getenv(
         "DATABASE_URL",
         "postgresql+psycopg2://postgres:12345@localhost:5432/AI_ML_project"
-    )
+    ))
 
     # Local embedding model (fastembed, free, runs on CPU). Must match EMBEDDING_DIM.
     # After changing it, re-index every document: vectors of two models cannot be compared.

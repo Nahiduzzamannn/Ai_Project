@@ -74,7 +74,9 @@ def run_migrations_online() -> None:
     """
     db_url = os.getenv("DATABASE_URL")
     if db_url:
-        config.set_main_option("sqlalchemy.url", db_url)
+        from app.core.config import database_url
+
+        config.set_main_option("sqlalchemy.url", database_url(db_url).replace("%", "%%"))
 
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
