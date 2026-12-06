@@ -39,7 +39,7 @@ worker died is picked up again after `OCR_STALE_SECONDS`, keeping finished pages
 | `GEMINI_API_KEY` | empty | One key, or several separated by commas |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Vision model |
 | `OCR_PAGE_DELAY_SECONDS` | `10` | Pause between pages, to stay under rate limits |
-| `OCR_UPLOAD_DIR` | `uploaded_ocr` | Source files shared by API and worker |
+| `OCR_UPLOAD_DIR` | `uploaded_ocr` | Source files shared by API and worker (unless `STORAGE=r2`, see the README) |
 | `OCR_WORKER_POLL_SECONDS` | `2` | Delay between checks for queued jobs |
 | `OCR_STALE_SECONDS` | `900` | Delay before a dead worker's job is reclaimed |
 

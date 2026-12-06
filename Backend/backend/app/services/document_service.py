@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.models.chapter import Chapter
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
-from app.services import search_service
+from app.services import search_service, storage
 from app.services.embedding_service import generate_embeddings
 from app.services.pdf_parser import (
     chunk_text, detect_chapters, extract_pdf_text_by_page, text_for_pages,
@@ -25,7 +25,9 @@ def chapter_embed_text(title: str, content: str) -> str:
 
 def process_document(db: Session, doc: Document) -> Document:
     """(Re)build chunks, chapters, embeddings and search indexes for a document."""
-    pages = extract_pdf_text_by_page(doc.storage_path)
+    with storage.local_file("pdf", doc.storage_path) as pdf:
+        pages = extract_pdf_text_by_page(str(pdf))
+        found = detect_chapters(str(pdf), pages)
 
     # Chunks
     db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
@@ -54,7 +56,7 @@ def process_document(db: Session, doc: Document) -> Document:
             source=c["source"],
             content=text_for_pages(pages, c["start_page"], c["end_page"]),
         )
-        for c in detect_chapters(doc.storage_path, pages)
+        for c in found
     ]
     chapters = sorted(list(manual) + detected, key=lambda c: (c.start_page, c.title))
     for i, ch in enumerate(chapters):

@@ -5,20 +5,19 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_db
-from app.core.config import settings
 from app.models.ocr_import import OcrImport
 from app.schemas.question import QuestionCreate, QuestionOut
 from app.api.v1.questions import _save
+from app.services import storage
 from app.services.ocr_service import MAX_BYTES, OCR_MODES, crop_to_media, page_image, validate_upload
 
 router = APIRouter()
-UPLOAD_DIR = Path(settings.OCR_UPLOAD_DIR)
 
 
 def _details(row: OcrImport) -> dict:
@@ -48,10 +47,9 @@ async def create_ocr_import(
         total_pages = validate_upload(filename, raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    UPLOAD_DIR.mkdir(exist_ok=True)
-    path = UPLOAD_DIR / f"{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
-    path.write_bytes(raw)
-    row = OcrImport(filename=filename, subject=subject.strip(), storage_path=str(path), mode=mode,
+    stored = f"{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
+    storage.save("ocr", stored, raw)
+    row = OcrImport(filename=filename, subject=subject.strip(), storage_path=stored, mode=mode,
                     pages=[], candidates=[], status="queued", processed_pages=0,
                     total_pages=total_pages)
     try:
@@ -59,7 +57,7 @@ async def create_ocr_import(
         db.commit()
         db.refresh(row)
     except Exception:
-        path.unlink(missing_ok=True)
+        storage.delete("ocr", stored)
         raise
     return _details(row)
 
@@ -87,20 +85,25 @@ def get_ocr_file(import_id: int, db: Session = Depends(get_db)):
     row = db.get(OcrImport, import_id)
     if not row:
         raise HTTPException(status_code=404, detail="OCR import not found")
-    path = Path(row.storage_path)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Source file is missing")
+    try:
+        raw = storage.read("ocr", row.storage_path)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Source file is missing") from None
     media_types = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
                    ".jpeg": "image/jpeg", ".webp": "image/webp", ".tif": "image/tiff", ".tiff": "image/tiff"}
-    return FileResponse(path, media_type=media_types[path.suffix.lower()], content_disposition_type="inline")
+    return Response(raw, media_type=media_types[Path(row.storage_path).suffix.lower()],
+                    headers={"Content-Disposition": "inline"})
 
 
 def _page_or_404(db: Session, import_id: int, number: int):
     row = db.get(OcrImport, import_id)
     if not row:
         raise HTTPException(status_code=404, detail="OCR import not found")
-    path = Path(row.storage_path)
-    image = page_image(path, number) if path.exists() else None
+    try:
+        with storage.local_file("ocr", row.storage_path) as path:
+            image = page_image(path, number)
+    except FileNotFoundError:
+        image = None
     if image is None:
         raise HTTPException(status_code=404, detail="Page not found")
     return image
@@ -140,10 +143,10 @@ def delete_ocr_import(import_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="OCR import not found")
     if row.status == "processing":
         raise HTTPException(status_code=409, detail="OCR is still running; delete the scan after it finishes")
-    path = Path(row.storage_path)
+    stored = row.storage_path
     db.delete(row)
     db.commit()
-    path.unlink(missing_ok=True)
+    storage.delete("ocr", stored)
     return {"deleted": import_id}
 
 

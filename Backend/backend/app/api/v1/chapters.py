@@ -22,7 +22,7 @@ from app.models.question import Question
 from app.schemas.chapter import (
     ChapterCreate, ChapterDetail, ChapterOut, ChapterSearchHit, GenerateQuestionsRequest,
 )
-from app.services import llm_service, search_service
+from app.services import llm_service, search_service, storage
 from app.services.document_service import chapter_embed_text
 from app.services.embedding_service import generate_embedding, generate_embeddings
 from app.services.pdf_parser import extract_pdf_text_by_page, text_for_pages
@@ -51,7 +51,8 @@ def list_chapters(document_id: int, db: Session = Depends(get_db)):
 @router.post("/documents/{document_id}/chapters", response_model=ChapterOut)
 def create_chapter(document_id: int, body: ChapterCreate, db: Session = Depends(get_db)):
     doc = get_document_or_404(db, document_id)
-    pages = extract_pdf_text_by_page(doc.storage_path)
+    with storage.local_file("pdf", doc.storage_path) as pdf:
+        pages = extract_pdf_text_by_page(str(pdf))
     if body.end_page < body.start_page or body.end_page > len(pages):
         raise HTTPException(status_code=400, detail=f"Page range must be within 1-{len(pages)}")
     content = text_for_pages(pages, body.start_page, body.end_page)

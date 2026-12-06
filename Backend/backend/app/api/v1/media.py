@@ -1,9 +1,10 @@
 """Pictures used inside questions."""
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 
-from app.services.content import MAX_IMAGE_BYTES, MEDIA_NAME, media_path, store_image
+from app.services import storage
+from app.services.content import MAX_IMAGE_BYTES, MEDIA_NAME, store_image
 
 router = APIRouter()
 
@@ -19,6 +20,9 @@ async def upload_image(file: UploadFile = File(...)):
 
 @router.get("/media/{name}")
 def get_image(name: str):
-    if not MEDIA_NAME.fullmatch(name) or not media_path(name).is_file():
-        raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(media_path(name), media_type="image/png")
+    try:
+        if not MEDIA_NAME.fullmatch(name):
+            raise FileNotFoundError(name)
+        return Response(storage.read("media", name), media_type="image/png")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Image not found") from None

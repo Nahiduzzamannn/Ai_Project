@@ -147,7 +147,7 @@ class ScanCqApiTests(unittest.TestCase):
         self.media = temp_media(self)
         uploads = tempfile.TemporaryDirectory()
         self.addCleanup(uploads.cleanup)
-        patcher = patch("app.api.v1.ocr.UPLOAD_DIR", Path(uploads.name))
+        patcher = patch.object(settings, "OCR_UPLOAD_DIR", uploads.name)
         patcher.start()
         self.addCleanup(patcher.stop)
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)

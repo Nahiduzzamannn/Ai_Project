@@ -15,6 +15,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
 from app.models.ocr_import import OcrImport
 from app.services import ocr_service
 from app.workers import ocr_worker
@@ -134,8 +135,11 @@ class WorkerTests(unittest.TestCase):
         self.session_patch = patch.object(ocr_worker, "SessionLocal", self.sessions)
         self.session_patch.start()
         self.tempdir = tempfile.TemporaryDirectory()
+        self.folder_patch = patch.object(settings, "OCR_UPLOAD_DIR", self.tempdir.name)
+        self.folder_patch.start()
 
     def tearDown(self):
+        self.folder_patch.stop()
         self.session_patch.stop()
         self.tempdir.cleanup()
         self.engine.dispose()
@@ -148,7 +152,7 @@ class WorkerTests(unittest.TestCase):
                 page.insert_text((50, 50), "This PDF has embedded text")
             document.save(pdf_path)
         with self.sessions.begin() as db:
-            row = OcrImport(filename="questions.pdf", subject="Bangla", storage_path=str(pdf_path),
+            row = OcrImport(filename="questions.pdf", subject="Bangla", storage_path=pdf_path.name,
                             pages=[], candidates=[], status="queued", processed_pages=0, total_pages=2)
             db.add(row)
             db.flush()
@@ -174,7 +178,7 @@ class WorkerTests(unittest.TestCase):
         first_page = {"page": 1, "text": "1. Earlier question?", "method": "gemini_vision",
                       "questions": [{"text": "Earlier question?", "qtype": "short", "options": None, "page": 1}]}
         with self.sessions.begin() as db:
-            row = OcrImport(filename="resume.pdf", subject="English", storage_path=str(pdf_path),
+            row = OcrImport(filename="resume.pdf", subject="English", storage_path=pdf_path.name,
                             pages=[first_page], candidates=[], status="processing", processed_pages=1,
                             total_pages=2, heartbeat_at=datetime.now(timezone.utc) - timedelta(seconds=1200))
             db.add(row)
@@ -210,11 +214,14 @@ class ApiTests(unittest.TestCase):
         app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
         self.tempdir = tempfile.TemporaryDirectory()
+        self.folder_patch = patch.object(settings, "OCR_UPLOAD_DIR", self.tempdir.name)
+        self.folder_patch.start()
 
     def tearDown(self):
         from app.main import app
         from app.core.deps import get_db
 
+        self.folder_patch.stop()
         app.dependency_overrides.pop(get_db, None)
         self.tempdir.cleanup()
         self.engine.dispose()
@@ -234,7 +241,7 @@ class ApiTests(unittest.TestCase):
         source = Path(self.tempdir.name) / "scan.png"
         source.write_bytes(b"x")
         with self.sessions.begin() as db:
-            row = OcrImport(filename="scan.png", subject="History", storage_path=str(source),
+            row = OcrImport(filename="scan.png", subject="History", storage_path=source.name,
                             pages=[], candidates=[], status="processing", processed_pages=0, total_pages=1)
             db.add(row)
             db.flush()

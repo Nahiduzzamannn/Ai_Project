@@ -1,18 +1,17 @@
 """Question text: plain text that may hold $formulas$, Markdown pipe tables and pictures.
 
-A picture is written as ![](media:<name>.png) and its file lives in MEDIA_DIR.
+A picture is written as ![](media:<name>.png) and its file is kept by the storage service (kind "media").
 shortcut: tables have no merged cells; use a picture of the table when a layout needs them.
 """
 
 import io
 import re
 import uuid
-from pathlib import Path
 
 from docx.shared import Pt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from app.core.config import settings
+from app.services import storage
 from app.services.math_render import MATH, add_word_text
 
 MEDIA_NAME = re.compile(r"[0-9a-f]{32}\.png")
@@ -161,10 +160,6 @@ def wrap_bare_latex(text: str) -> str:
     return "".join(parts)
 
 
-def media_path(name: str) -> Path:
-    return Path(settings.MEDIA_DIR) / name
-
-
 def store_image(raw: bytes) -> str:
     """Validate an uploaded picture, save it as PNG and return its file name."""
     if not raw or len(raw) > MAX_IMAGE_BYTES:
@@ -179,25 +174,27 @@ def store_image(raw: bytes) -> str:
     flat = Image.new("RGB", image.size, "white")
     flat.paste(image, mask=image)
     name = f"{uuid.uuid4().hex}.png"
-    media_path(name).parent.mkdir(parents=True, exist_ok=True)
-    flat.save(media_path(name), format="PNG")
+    png = io.BytesIO()
+    flat.save(png, format="PNG")
+    storage.save("media", name, png.getvalue())
     return name
 
 
-def fit_image(name: str, max_width: float) -> tuple[str, float, float]:
-    """(path, width, height) in points for drawing a stored picture no wider than `max_width`."""
-    path = media_path(name)
-    if not path.is_file():
-        raise MissingImage(f"A picture used by a question is missing: {name}")
-    with Image.open(path) as image:
+def fit_image(name: str, max_width: float) -> tuple[io.BytesIO, float, float]:
+    """(file, width, height) in points for drawing a stored picture no wider than `max_width`."""
+    try:
+        data = storage.read("media", name)
+    except FileNotFoundError as exc:
+        raise MissingImage(f"A picture used by a question is missing: {name}") from exc
+    with Image.open(io.BytesIO(data)) as image:
         width, height = image.size
     scale = min(POINTS_PER_PIXEL, max_width / width, MAX_IMAGE_HEIGHT_PT / height)
-    return str(path), width * scale, height * scale
+    return io.BytesIO(data), width * scale, height * scale
 
 
 def _word_picture(paragraph, name: str, max_width: float) -> None:
-    path, width, height = fit_image(name, max_width)
-    paragraph.add_run().add_picture(path, width=Pt(width), height=Pt(height))
+    picture, width, height = fit_image(name, max_width)
+    paragraph.add_run().add_picture(picture, width=Pt(width), height=Pt(height))
 
 
 def text_blocks(text: str, ends: bool = False) -> list[tuple]:

@@ -9,7 +9,6 @@ This module provides:
 - GET    /documents/search: Semantic search across document chunks using pgvector
 """
 
-import os
 import uuid
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -20,14 +19,11 @@ from app.models.chapter import Chapter
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.schemas.document import DocumentOut, DocumentSummary
-from app.services import search_service
+from app.services import search_service, storage
 from app.services.document_service import process_document
-from app.services.embedding_service import generate_embedding
+from app.services.embedding_service import generate_embedding, require_enabled
 
 router = APIRouter()
-
-UPLOAD_DIR = "uploaded_pdfs"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
 def get_document_or_404(db: Session, document_id: int) -> Document:
@@ -46,20 +42,18 @@ async def upload_document(
     Upload a PDF file, extract text, chunk it, detect chapters, generate local
     embeddings, store in Postgres/pgvector and index in Elasticsearch.
     """
+    require_enabled()  # before the file is kept, so nothing half-finished is left behind
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are allowed")
 
     unique_name = f"{uuid.uuid4().hex}.pdf"
-    save_path = os.path.join(UPLOAD_DIR, unique_name)
 
-    content = await file.read()
-    with open(save_path, "wb") as f:
-        f.write(content)
+    storage.save("pdf", unique_name, await file.read())
 
     # Create document record with UPLOADED status
     doc = Document(
         title=file.filename,
-        storage_path=save_path,
+        storage_path=unique_name,
         doc_type="content_pdf",
         status="UPLOADED",
     )
@@ -100,8 +94,8 @@ def delete_document(document_id: int, db: Session = Depends(get_db)):
     db.delete(doc)
     db.commit()
     search_service.delete_document(document_id)
-    if path and os.path.exists(path):
-        os.remove(path)
+    if path:
+        storage.delete("pdf", path)
     return {"deleted": document_id}
 
 
@@ -109,8 +103,8 @@ def delete_document(document_id: int, db: Session = Depends(get_db)):
 def reindex_document(document_id: int, db: Session = Depends(get_db)):
     """Re-embed chunks, re-detect chapters and re-index in Elasticsearch."""
     doc = get_document_or_404(db, document_id)
-    if not os.path.exists(doc.storage_path):
-        raise HTTPException(status_code=404, detail="PDF file is missing on disk")
+    if not storage.exists("pdf", doc.storage_path):
+        raise HTTPException(status_code=404, detail="PDF file is missing")
     return process_document(db, doc)
 
 

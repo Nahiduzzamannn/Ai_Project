@@ -7,13 +7,13 @@ import argparse
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from sqlalchemy import or_, select, update
 
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.ocr_import import OcrImport
+from app.services import storage
 from app.services.ocr_service import iter_page_images, recognize_page, split_questions
 
 log = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ def process_import(import_id: int) -> None:
         filename = row.filename
         total_pages = row.total_pages
         mode = row.mode
-        source = Path(row.storage_path)
+        stored = row.storage_path
         already_done = row.processed_pages
 
     log.info("-" * 65)
@@ -58,26 +58,25 @@ def process_import(import_id: int) -> None:
     log.info("-" * 65)
 
     try:
-        if not source.exists():
-            raise FileNotFoundError(f"Source file is missing: {source}")
-        for number, image in iter_page_images(source):
-            if number <= already_done:
-                continue
-            with SessionLocal.begin() as db:
-                row = db.get(OcrImport, import_id)
-                row.heartbeat_at = utcnow()
-            result = recognize_page(number, image, total_pages=total_pages, mode=mode)
-            with SessionLocal.begin() as db:
-                row = db.get(OcrImport, import_id)
-                row.pages = [*row.pages, result]
-                row.processed_pages = len(row.pages)
-                row.heartbeat_at = utcnow()
-            # Pacing between pages to strictly respect Gemini API rate limits
-            if number < total_pages:
-                delay = getattr(settings, "OCR_PAGE_DELAY_SECONDS", 10.0)
-                if delay > 0:
-                    log.info("Pacing next page request (waiting %.1fs)...", delay)
-                    time.sleep(delay)
+        with storage.local_file("ocr", stored) as source:
+            for number, image in iter_page_images(source):
+                if number <= already_done:
+                    continue
+                with SessionLocal.begin() as db:
+                    row = db.get(OcrImport, import_id)
+                    row.heartbeat_at = utcnow()
+                result = recognize_page(number, image, total_pages=total_pages, mode=mode)
+                with SessionLocal.begin() as db:
+                    row = db.get(OcrImport, import_id)
+                    row.pages = [*row.pages, result]
+                    row.processed_pages = len(row.pages)
+                    row.heartbeat_at = utcnow()
+                # Pacing between pages to strictly respect Gemini API rate limits
+                if number < total_pages:
+                    delay = getattr(settings, "OCR_PAGE_DELAY_SECONDS", 10.0)
+                    if delay > 0:
+                        log.info("Pacing next page request (waiting %.1fs)...", delay)
+                        time.sleep(delay)
         with SessionLocal.begin() as db:
             row = db.get(OcrImport, import_id)
             if row.processed_pages != row.total_pages:

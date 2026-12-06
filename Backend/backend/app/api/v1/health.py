@@ -12,9 +12,10 @@ from app.models.document import Document
 from app.models.question import Question
 from app.services import llm_service, search_service
 
-router = APIRouter()
+router = APIRouter()  # needs the login
+public = APIRouter()  # open: uptime checks
 
-@router.get("/health")
+@public.get("/health")
 def health():
     llm_service._refresh_settings_from_env()
     return {
@@ -26,6 +27,7 @@ def health():
             "base_url": settings.LLM_BASE_URL,
         },
         "embedding_model": settings.EMBEDDING_MODEL,
+        "embeddings": settings.ENABLE_EMBEDDINGS,
     }
 
 

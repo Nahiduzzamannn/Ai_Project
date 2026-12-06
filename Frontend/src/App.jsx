@@ -7,10 +7,11 @@ import QuestionBankTab from "./components/QuestionBankTab";
 import PaperTab from "./components/PaperTab";
 import AiKeyDialog from "./components/AiKeyDialog";
 import OcrTab from "./components/OcrTab";
+import LoginScreen from "./components/LoginScreen";
 
 const TABS = [
-  { id: "documents", label: "1. Documents" },
-  { id: "chapters", label: "2. AI Question Chat" },
+  { id: "documents", label: "1. Documents", needsModel: true },
+  { id: "chapters", label: "2. AI Question Chat", needsModel: true },
   { id: "ocr", label: "3. Scan questions" },
   { id: "bank", label: "4. Question Bank" },
   { id: "paper", label: "5. Question Paper" },
@@ -23,15 +24,32 @@ export default function App() {
   // Question IDs picked in the bank, used by the paper builder
   const [selectedIds, setSelectedIds] = useState([]);
   const [showKeyDialog, setShowKeyDialog] = useState(false);
+  // null while we ask the server whether a password is needed
+  const [locked, setLocked] = useState(null);
 
   function refreshDocuments() {
     return api.listDocuments().then(setDocuments).catch(() => setDocuments([]));
   }
 
   useEffect(() => {
+    api.authStatus().then((s) => setLocked(s.required && !s.ok)).catch(() => setLocked(false));
+    const lock = () => setLocked(true);
+    window.addEventListener("auth-required", lock);
+    return () => window.removeEventListener("auth-required", lock);
+  }, []);
+
+  useEffect(() => {
+    if (locked !== false) return;
     api.health().then(setHealth).catch(() => setHealth({ status: "down" }));
     api.listDocuments().then(setDocuments).catch(() => setDocuments([]));
-  }, []);
+  }, [locked]);
+
+  // A small server can turn the embedding model off; the tabs that need it then go away
+  const tabs = TABS.filter((t) => !t.needsModel || health?.embeddings !== false);
+  const current = tabs.some((t) => t.id === tab) ? tab : "ocr";
+
+  if (locked === null) return null;
+  if (locked) return <LoginScreen onDone={() => setLocked(false)} />;
 
   return (
     <div className="min-h-screen bg-linear-to-br from-blue-50 via-indigo-50 to-purple-50">
@@ -61,15 +79,18 @@ export default function App() {
             ) : health ? (
               <Badge color="red">API offline ({api.base})</Badge>
             ) : null}
+            {api.hasToken() && (
+              <button onClick={api.logout} className="text-sm text-gray-500 hover:text-gray-800 underline">Log out</button>
+            )}
           </div>
         </div>
         <nav className="max-w-6xl mx-auto px-4 sm:px-6 flex gap-1 overflow-x-auto">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
               className={`px-4 py-2 text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${
-                tab === t.id
+                current === t.id
                   ? "border-purple-600 text-purple-700"
                   : "border-transparent text-gray-500 hover:text-gray-800"
               }`}
@@ -86,13 +107,13 @@ export default function App() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-        {tab === "documents" && (
+        {current === "documents" && (
           <DocumentsTab documents={documents} onChanged={refreshDocuments} />
         )}
-        {tab === "chapters" && (
+        {current === "chapters" && (
           <ChatTab documents={documents} onNeedKey={() => setShowKeyDialog(true)} />
         )}
-        {tab === "bank" && (
+        {current === "bank" && (
           <QuestionBankTab
             documents={documents}
             selectedIds={selectedIds}
@@ -100,8 +121,8 @@ export default function App() {
             onMakePaper={() => setTab("paper")}
           />
         )}
-        {tab === "ocr" && <OcrTab onSaved={() => setTab("bank")} />}
-        {tab === "paper" && (
+        {current === "ocr" && <OcrTab onSaved={() => setTab("bank")} />}
+        {current === "paper" && (
           <PaperTab
             documents={documents}
             selectedIds={selectedIds}

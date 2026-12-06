@@ -135,8 +135,8 @@ def _paragraph(style: ParagraphStyle, text: str, before: str = "", after: str = 
 
 
 def _picture(name: str, max_width: float) -> Picture:
-    path, width, height = fit_image(name, max_width)
-    return Picture(path, width=width, height=height)
+    picture, width, height = fit_image(name, max_width)
+    return Picture(picture, width=width, height=height)
 
 
 def _table(style: ParagraphStyle, rows: list[list[str]], width: float) -> Table:

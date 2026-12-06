@@ -181,9 +181,75 @@ cd Backend/backend && ../.venv/bin/alembic upgrade head
 
 In **Question Bank**, use **+ Image** and **+ Table** while adding or editing a question. A table is written
 as a Markdown pipe table inside the question text; a picture appears as `![](media:<name>.png)` and its file is
-stored in `Backend/backend/uploaded_media/`. Both are shown in the browser, the question paper PDF and the Word
+stored in `Backend/backend/uploaded_media/` (or the R2 bucket, see below). Both are shown in the browser, the question paper PDF and the Word
 draft. Merged table cells are not supported. Deleting a question keeps its pictures. Back up this folder
 together with the database.
+
+### Where uploaded files are kept
+
+Textbook PDFs, scanned papers and question pictures are files, kept by `app/services/storage.py`. By default they
+go to three folders next to the backend (`uploaded_pdfs/`, `uploaded_ocr/`, `uploaded_media/`). On a server whose
+disk is wiped at every deploy, keep them in a Cloudflare R2 bucket (any S3-compatible bucket works) by putting
+this in `.env`:
+
+```
+STORAGE=r2
+R2_ACCOUNT_ID=...
+R2_BUCKET=...
+R2_ACCESS_KEY_ID=...
+R2_SECRET_ACCESS_KEY=...
+```
+
+The API and the scan worker must use the same setting. To move the files you already have, run
+`python upload_files_to_r2.py` once from `Backend/backend` (it skips files that are already in the bucket).
+The database holds only file names, so nothing in it changes. Create the bucket and an API token with
+read and write rights in the Cloudflare dashboard (R2 > Manage API tokens).
+
+### Password
+
+For a server that anyone on the internet can reach, set one shared password in the backend's `.env`:
+
+```
+APP_PASSWORD=choose-a-long-one
+```
+
+The app then shows a login page first. Everything except `/health` and the login itself is refused without it,
+and a login lasts 30 days in that browser (**Log out** is in the header). Ten wrong passwords within five
+minutes pause all logins for a few minutes. Changing the password signs everybody out. With no `APP_PASSWORD`
+(as on your own PC) nothing is locked. There are no separate user accounts. Use HTTPS on a server, because the
+password and the token travel with every request.
+
+### Putting it on a free server
+
+A setup that costs nothing, with Question Bank, Scan and Question Paper (no document search or AI chat, which
+need an embedding model that does not fit in a small server's memory):
+
+| Part | Where |
+|---|---|
+| Database | Neon (create a project, copy its connection string into `DATABASE_URL`) |
+| Files | Cloudflare R2 (see **Where uploaded files are kept**) |
+| Backend | Render web service |
+| Frontend | Cloudflare Pages |
+
+1. **Render** (New > Web Service, from this repository). Root directory `Backend/backend`. Build command
+   `pip install -r requirements.txt`. Start command
+   `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Environment variables:
+   `DATABASE_URL`, `APP_PASSWORD`, `STORAGE=r2` and the four `R2_*` values, `GEMINI_API_KEY`, `LLM_API_KEY`,
+   `ENABLE_EMBEDDINGS=false`, `RUN_OCR_WORKER=true`, and `CORS_ORIGINS` (set it after step 2). Set the AI key
+   here, not in the app: the server's `.env` file is wiped at every deploy. Pin Python with `PYTHON_VERSION`
+   (the project is tested on 3.12).
+2. **Cloudflare Pages** (Create > Pages > connect the repository). Root directory `Frontend`, build command
+   `npm run build`, output directory `dist`, and the variable `VITE_API_BASE_URL` set to the Render address.
+   The variable is read while building, so change it and build again to point somewhere else.
+3. Put the Pages address into `CORS_ORIGINS` on Render.
+
+`ENABLE_EMBEDDINGS=false` makes document search, AI chat and chapter questions answer "turned off", and the
+frontend hides the Documents and AI Question Chat tabs. `RUN_OCR_WORKER=true` runs the scan worker inside the API
+process, because Render's free plan has no background workers; on your own PC keep using `run_scan_dev.py`.
+
+Limits of the free plan: Render stops the service after 15 minutes without requests and takes about a minute to
+start it again; scans only move while the service is awake. A scan that was running when it stopped carries on
+from its last finished page, but only after `OCR_STALE_SECONDS` (15 minutes by default) have passed.
 
 ## Notes
 

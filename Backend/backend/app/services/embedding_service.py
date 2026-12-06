@@ -14,6 +14,15 @@ E5_SMALL = "intfloat/multilingual-e5-small"
 BATCH_SIZE = 16  # larger batches of long chunks need much more RAM
 
 
+class EmbeddingsDisabled(RuntimeError):
+    pass
+
+
+def require_enabled() -> None:
+    if not settings.ENABLE_EMBEDDINGS:
+        raise EmbeddingsDisabled("Document search and AI chat are turned off on this server")
+
+
 @lru_cache(maxsize=1)
 def _model():
     from fastembed import TextEmbedding
@@ -29,6 +38,7 @@ def _model():
 
 
 def _embed(texts: list[str], role: str) -> list[list[float]]:
+    require_enabled()  # before anything is downloaded or loaded
     # E5 models are trained to see which side of the search a text is on
     prefix = f"{role}: " if "-e5-" in settings.EMBEDDING_MODEL else ""
     cleaned = [prefix + ((t or "").strip() or " ") for t in texts]

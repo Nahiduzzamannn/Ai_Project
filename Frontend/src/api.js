@@ -1,8 +1,29 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const V1 = `${API_BASE}/api/v1`;
 
+// The shared password gives a token; pages send it as a header, <img>/<iframe>/links as ?token=
+const TOKEN_KEY = "auth_token";
+const getToken = () => {
+  try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
+};
+function setToken(token) {
+  try { token ? localStorage.setItem(TOKEN_KEY, token) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ }
+}
+const withToken = (url) => (getToken() ? `${url}${url.includes("?") ? "&" : "?"}token=${getToken()}` : url);
+
+async function authFetch(url, options = {}) {
+  const token = getToken();
+  const headers = token ? { ...options.headers, Authorization: `Bearer ${token}` } : options.headers;
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401) {
+    setToken("");
+    window.dispatchEvent(new Event("auth-required"));
+  }
+  return res;
+}
+
 async function request(path, options = {}) {
-  const res = await fetch(`${V1}${path}`, options);
+  const res = await authFetch(`${V1}${path}`, options);
   const isJson = res.headers.get("content-type")?.includes("application/json");
   const data = isJson ? await res.json() : await res.text();
   if (!res.ok) {
@@ -31,6 +52,13 @@ function query(params) {
 export const api = {
   base: API_BASE,
   health: () => request("/health"),
+  authStatus: () => request("/auth/status"),
+  login: async (password) => setToken((await request("/auth/login", json("POST", { password }))).token),
+  logout: () => {
+    setToken("");
+    window.dispatchEvent(new Event("auth-required"));
+  },
+  hasToken: () => Boolean(getToken()),
   setLlmKey: (body) => request("/settings/llm", json("POST", body)),
 
   // Documents
@@ -75,17 +103,19 @@ export const api = {
   },
   listOcrImports: () => request("/ocr/imports"),
   getOcrImport: (id, signal) => request(`/ocr/imports/${id}`, { signal }),
-  ocrFileUrl: (id) => `${V1}/ocr/imports/${id}/file`,
-  ocrPageUrl: (id, page) => `${V1}/ocr/imports/${id}/pages/${page}`,
+  ocrFileUrl: (id) => withToken(`${V1}/ocr/imports/${id}/file`),
+  ocrPageUrl: (id, page) => withToken(`${V1}/ocr/imports/${id}/pages/${page}`),
   cropOcrPage: (id, page, box) => request(`/ocr/imports/${id}/pages/${page}/crop`, json("POST", box)),
   deleteOcrImport: (id) => request(`/ocr/imports/${id}`, { method: "DELETE" }),
   acceptOcrQuestions: (id, questions) => request(`/ocr/imports/${id}/questions`, json("POST", { questions })),
   exportWord: async (questionIds) => {
-    const res = await fetch(`${V1}/questions/word`, json("POST", { question_ids: questionIds }));
+    const res = await authFetch(`${V1}/questions/word`, json("POST", { question_ids: questionIds }));
     if (!res.ok) throw new Error((await res.json()).detail || `Request failed (${res.status})`);
     return await res.blob();
   },
-  templateUrl: `${V1}/questions/template.csv`,
+  get templateUrl() {
+    return withToken(`${V1}/questions/template.csv`);
+  },
 
   // Pictures used inside questions
   uploadImage: (file) => {
@@ -93,11 +123,11 @@ export const api = {
     fd.append("file", file);
     return request("/media", { method: "POST", body: fd });
   },
-  mediaUrl: (name) => `${V1}/media/${name}`,
+  mediaUrl: (name) => withToken(`${V1}/media/${name}`),
 
   // Question paper -> returns { blob, filename, seed }
   buildPaper: async (body) => {
-    const res = await fetch(`${V1}/questions/paper`, json("POST", body));
+    const res = await authFetch(`${V1}/questions/paper`, json("POST", body));
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.detail || `Request failed (${res.status})`);
