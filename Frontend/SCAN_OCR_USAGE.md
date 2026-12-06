@@ -11,5 +11,9 @@ math and MCQ content before saving it to the question bank. Each page shows
 whether Gemini Vision or Tesseract produced its text. A page with no questions
 adds none; copy from the full text if one was missed.
 
+Open a scan and press **স্ক্যান ও ফাইল মুছুন** to permanently delete the uploaded
+file and its OCR result. Questions already saved to the question bank stay. A
+scan cannot be deleted while OCR is running.
+
 Every PDF page is OCR'd, including PDFs with embedded text. See
 `Backend/backend/SCAN_OCR_SETUP.md` for keys, database and worker commands.

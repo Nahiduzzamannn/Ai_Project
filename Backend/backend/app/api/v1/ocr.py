@@ -91,6 +91,22 @@ def get_ocr_file(import_id: int, db: Session = Depends(get_db)):
     return FileResponse(path, media_type=media_types[path.suffix.lower()], content_disposition_type="inline")
 
 
+@router.delete("/ocr/imports/{import_id}")
+def delete_ocr_import(import_id: int, db: Session = Depends(get_db)):
+    """Delete a scan and its uploaded file. Questions already saved from it stay in the bank."""
+    # The row lock keeps the worker from claiming a queued scan while it is being deleted
+    row = db.get(OcrImport, import_id, with_for_update=True)
+    if not row:
+        raise HTTPException(status_code=404, detail="OCR import not found")
+    if row.status == "processing":
+        raise HTTPException(status_code=409, detail="OCR is still running; delete the scan after it finishes")
+    path = Path(row.storage_path)
+    db.delete(row)
+    db.commit()
+    path.unlink(missing_ok=True)
+    return {"deleted": import_id}
+
+
 @router.post("/ocr/imports/{import_id}/questions", response_model=list[QuestionOut])
 def accept_ocr_questions(import_id: int, body: AcceptQuestions, db: Session = Depends(get_db)):
     row = db.get(OcrImport, import_id)

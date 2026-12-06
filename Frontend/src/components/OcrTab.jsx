@@ -246,6 +246,26 @@ export default function OcrTab({ onSaved }) {
     }
   }
 
+  async function deleteImport() {
+    const { id, filename } = current;
+    if (!confirm(`"${filename}" স্ক্যানের ফাইল ও OCR ফলাফল স্থায়ীভাবে মুছে যাবে। Question Bank-এ save করা প্রশ্ন থেকে যাবে। মুছবেন?`)) return;
+    setBusy(true); setError("");
+    try {
+      await api.deleteOcrImport(id);
+      setImports((prev) => prev.filter((item) => item.id !== id));
+      setCurrent(null);
+      setCandidates([]);
+      setCardErrors({});
+      setMessage("");
+      setToast({ message: "স্ক্যানটি মুছে ফেলা হয়েছে।", kind: "success" });
+    } catch (err) {
+      setError(err.message);
+      setToast({ message: err.message, kind: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function update(key, field, value) {
     setCandidates((items) =>
       items.map((q) => {
@@ -517,6 +537,11 @@ export default function OcrTab({ onSaved }) {
               <p className="text-xs text-gray-500 mt-2">
                 OCR worker চালু হলে কাজ শুরু হবে। দীর্ঘ সময় অপেক্ষায় থাকলে সার্ভার পরিচালনাকারীকে জানান।
               </p>
+            )}
+            {current.status !== "processing" && (
+              <Button type="button" variant="danger" loading={busy} onClick={deleteImport} className="my-3">
+                স্ক্যান ও ফাইল মুছুন
+              </Button>
             )}
             {current.status === "failed" && <Alert>{current.error || "OCR করা যায়নি। আবার চেষ্টা করুন।"}</Alert>}
           </Card>

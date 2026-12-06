@@ -75,6 +75,7 @@ export const api = {
   listOcrImports: () => request("/ocr/imports"),
   getOcrImport: (id, signal) => request(`/ocr/imports/${id}`, { signal }),
   ocrFileUrl: (id) => `${V1}/ocr/imports/${id}/file`,
+  deleteOcrImport: (id) => request(`/ocr/imports/${id}`, { method: "DELETE" }),
   acceptOcrQuestions: (id, questions) => request(`/ocr/imports/${id}/questions`, json("POST", { questions })),
   exportWord: async (questionIds) => {
     const res = await fetch(`${V1}/questions/word`, json("POST", { question_ids: questionIds }));

@@ -230,6 +230,26 @@ class ApiTests(unittest.TestCase):
                                json={"questions": [{"text": "When?", "qtype": "short"}]})
         self.assertEqual(res.status_code, 409)
 
+    def test_delete_removes_scan_and_file_but_not_while_processing(self):
+        source = Path(self.tempdir.name) / "scan.png"
+        source.write_bytes(b"x")
+        with self.sessions.begin() as db:
+            row = OcrImport(filename="scan.png", subject="History", storage_path=str(source),
+                            pages=[], candidates=[], status="processing", processed_pages=0, total_pages=1)
+            db.add(row)
+            db.flush()
+            import_id = row.id
+        url = f"/api/v1/ocr/imports/{import_id}"
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        self.assertTrue(source.exists())
+
+        with self.sessions.begin() as db:
+            db.get(OcrImport, import_id).status = "completed"
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.assertFalse(source.exists())
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.delete(url).status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
